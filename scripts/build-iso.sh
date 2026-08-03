@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+#
+# Build vos.iso — a hybrid BIOS + UEFI bootable image.
+#
+#   ./scripts/build-iso.sh            release build (default)
+#   ./scripts/build-iso.sh debug      debug build
+#
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+PROFILE="${1:-release}"
+LIMINE_DIR="limine-boot"
+LIMINE_BRANCH="v8.x-binary"
+ISO_ROOT="build/iso_root"
+ISO_OUT="build/vos.iso"
+
+# Homebrew installs rustup's shims outside the default PATH on macOS.
+if ! command -v cargo >/dev/null 2>&1 && [ -d /opt/homebrew/opt/rustup/bin ]; then
+    export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
+fi
+
+for tool in cargo xorriso; do
+    command -v "$tool" >/dev/null 2>&1 || { echo "error: $tool not found" >&2; exit 1; }
+done
+
+# --- 1. bootloader --------------------------------------------------------
+if [ ! -d "$LIMINE_DIR" ]; then
+    echo ">> fetching limine ($LIMINE_BRANCH)"
+    git clone --depth=1 --branch="$LIMINE_BRANCH" \
+        https://github.com/limine-bootloader/limine.git "$LIMINE_DIR"
+fi
+[ -x "$LIMINE_DIR/limine" ] || make -C "$LIMINE_DIR"
+
+# --- 2. kernel ------------------------------------------------------------
+echo ">> building kernel ($PROFILE)"
+if [ "$PROFILE" = "release" ]; then
+    cargo build --release
+else
+    cargo build
+fi
+KERNEL="target/x86_64-unknown-none/$PROFILE/vos"
+
+# --- 3. iso tree ----------------------------------------------------------
+echo ">> staging iso tree"
+rm -rf "$ISO_ROOT"
+mkdir -p "$ISO_ROOT/boot/limine" "$ISO_ROOT/EFI/BOOT"
+
+cp "$KERNEL"            "$ISO_ROOT/boot/vos"
+cp boot/limine.conf     "$ISO_ROOT/boot/limine/"
+cp "$LIMINE_DIR"/limine-bios.sys \
+   "$LIMINE_DIR"/limine-bios-cd.bin \
+   "$LIMINE_DIR"/limine-uefi-cd.bin  "$ISO_ROOT/boot/limine/"
+cp "$LIMINE_DIR"/BOOTX64.EFI   "$ISO_ROOT/EFI/BOOT/"
+cp "$LIMINE_DIR"/BOOTIA32.EFI  "$ISO_ROOT/EFI/BOOT/"
+
+# --- 4. burn --------------------------------------------------------------
+echo ">> mastering $ISO_OUT"
+xorriso -as mkisofs -R -r -J \
+    -b boot/limine/limine-bios-cd.bin \
+    -no-emul-boot -boot-load-size 4 -boot-info-table \
+    -hfsplus -apm-block-size 2048 \
+    --efi-boot boot/limine/limine-uefi-cd.bin \
+    -efi-boot-part --efi-boot-image --protective-msdos-label \
+    -V VOS \
+    "$ISO_ROOT" -o "$ISO_OUT" 2>/dev/null
+
+# Stamp the BIOS stage-1 into the image's boot sectors.
+"$LIMINE_DIR/limine" bios-install "$ISO_OUT" >/dev/null
+
+echo ">> done: $ISO_OUT ($(du -h "$ISO_OUT" | cut -f1))"

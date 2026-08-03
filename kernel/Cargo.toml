@@ -1,0 +1,13 @@
+[package]
+name = "vos-kernel"
+version = "0.1.0"
+edition = "2021"
+description = "VOS kernel — Phase 1 boot splash"
+
+[dependencies]
+
+[[bin]]
+name = "vos"
+path = "src/main.rs"
+test = false
+bench = false

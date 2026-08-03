@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+#
+# Boot build/vos.iso in QEMU.
+#
+#   ./scripts/run-qemu.sh          BIOS
+#   ./scripts/run-qemu.sh uefi     UEFI (needs edk2 firmware from the qemu formula)
+#
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+[ -f build/vos.iso ] || ./scripts/build-iso.sh
+
+ARGS=(-m 512 -cdrom build/vos.iso -vga std)
+
+if [ "${1:-bios}" = "uefi" ]; then
+    FW_DIR="$(brew --prefix qemu 2>/dev/null)/share/qemu"
+    [ -f "$FW_DIR/edk2-x86_64-code.fd" ] || FW_DIR=/opt/homebrew/share/qemu
+    cp -f "$FW_DIR/edk2-i386-vars.fd" build/uefi-vars.fd
+    ARGS+=(
+        -drive "if=pflash,format=raw,unit=0,readonly=on,file=$FW_DIR/edk2-x86_64-code.fd"
+        -drive "if=pflash,format=raw,unit=1,file=build/uefi-vars.fd"
+    )
+fi
+
+exec qemu-system-x86_64 "${ARGS[@]}"
