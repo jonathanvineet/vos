@@ -45,6 +45,10 @@ tools/gen_emblem.py, tools/gen_font.py
 Homebrew puts rustup's shims in `/opt/homebrew/opt/rustup/bin`, which is not on
 the default PATH; the scripts add it themselves.
 
+Run every build and emulator through `./scripts/guard.sh <command>`, one at a
+time. The development machine has 8 GB of RAM and has crashed from swap
+exhaustion. The pilot plan and design decisions are in `docs/DESIGN.md`.
+
 ## Constraints that bite
 
 - **No IDT.** Any CPU exception is an instant triple fault, and interrupts are

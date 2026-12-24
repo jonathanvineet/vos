@@ -118,6 +118,21 @@ The AI **never** bypasses operating system security.
 * Sensitive actions require authorization.
 * The AI explains *why* it needs access before performing privileged operations.
 
+## Authority: AI Sets Policy, the Kernel Enforces It
+
+The AI is in charge of what the system does: which activities start, pause and
+stop, what gets priority, what stays in memory. The kernel carries those
+decisions out at full speed, and checks every request against permissions and
+hard limits. It never waits for the AI. If the AI fails, default policies take
+over and it is restarted.
+
+## Performance
+
+Running AI well is a reason for this OS to exist. The measure is **time from
+intent to result**: models stay resident, processed context is reused across
+tasks, all capabilities share one loaded model, and inference is protected from
+interruption.
+
 ## Model Independence
 
 The OS depends on no single language model. The AI backend is replaceable:
