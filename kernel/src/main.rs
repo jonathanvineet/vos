@@ -7,6 +7,8 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 mod art;
 mod canvas;
 mod emblem;
@@ -16,8 +18,10 @@ mod glyphs;
 mod io;
 mod limine;
 mod mathx;
+mod mem;
 mod raster;
 mod serial;
+mod sync;
 mod theme;
 mod time;
 mod trap;
@@ -49,6 +53,17 @@ const LOG: [(&str, f32); 5] = [
     ("INTENT INTERFACE", 7.80),
 ];
 
+const KERNEL_STACK: u64 = 128 * 1024;
+
+/// What `kmain` hands to `start` across the stack switch.
+struct Boot {
+    fb: limine::Framebuffer,
+    core_ok: bool,
+}
+
+static BOOT: canvas::Shared<Option<Boot>> =
+    canvas::Shared(core::cell::UnsafeCell::new(None));
+
 #[no_mangle]
 pub extern "C" fn kmain() -> ! {
     unsafe {
@@ -61,10 +76,8 @@ pub extern "C" fn kmain() -> ! {
     let core_ok = trap::self_test();
     log!("cpu: tables loaded, exception test {}", if core_ok { "passed" } else { "FAILED" });
 
-    #[cfg(any(feature = "fault-page", feature = "fault-double"))]
-    trap::provoke();
 
-    let fb = match limine::FRAMEBUFFER.first() {
+    let fb = match limine::framebuffer() {
         Some(fb) => fb,
         None => {
             log!("display: none provided, halting");
@@ -76,6 +89,49 @@ pub extern "C" fn kmain() -> ! {
         log!("display: unsupported depth, halting");
         halt(); // 32bpp only for now
     }
+
+    unsafe {
+        *BOOT.0.get() = Some(Boot { fb, core_ok });
+        mem::init(&fb);
+        // Leave the bootloader's stack for a guarded one of our own.
+        let stack = mem::alloc_stack(KERNEL_STACK);
+        core::arch::asm!(
+            "mov rsp, {}",
+            "xor ebp, ebp",
+            "call {}",
+            in(reg) stack,
+            sym start,
+            options(noreturn)
+        );
+    }
+}
+
+/// The rest of the kernel, on its own stack and page tables.
+extern "C" fn start() -> ! {
+    let Boot { fb, core_ok } = unsafe { (*BOOT.0.get()).take() }.expect("no boot info");
+    let fb = &fb;
+    unsafe { mem::reclaim_bootloader() };
+
+    let mem_ok = match mem::self_test() {
+        Ok(()) => true,
+        Err(e) => {
+            log!("memory: self-test FAILED: {}", e);
+            false
+        }
+    };
+    let (free, total) = mem::frame::stats();
+    let (heap_used, heap_mapped) = mem::heap::stats();
+    log!(
+        "memory: {} of {} MiB free, heap {} of {} KiB, self-test {}",
+        free / 256,
+        total / 256,
+        heap_used / 1024,
+        heap_mapped / 1024,
+        if mem_ok { "passed" } else { "FAILED" }
+    );
+
+    #[cfg(feature = "fault")]
+    trap::provoke();
 
     time::init();
     canvas::clear_display(fb);
@@ -114,7 +170,7 @@ pub extern "C" fn kmain() -> ! {
         small,
         status: [
             if core_ok { "ONLINE" } else { "FAULT" },
-            "OFFLINE",
+            if mem_ok { "ONLINE" } else { "FAULT" },
             "OFFLINE",
             "OFFLINE",
             "OFFLINE",

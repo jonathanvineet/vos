@@ -15,6 +15,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 const STUB_SIZE: u64 = 16;
 
 const BREAKPOINT: u64 = 3;
+const DOUBLE_FAULT: u64 = 8;
 const PAGE_FAULT: u64 = 14;
 
 // The vector is emitted as raw bytes (`push imm32`) so every stub has the same
@@ -182,6 +183,11 @@ fn fatal(f: &Frame) -> ! {
     }
     log!("");
     log!("EXCEPTION {} ({}) error={:#x}", f.vector, name(f.vector), f.error);
+    if f.vector == DOUBLE_FAULT {
+        let cr2: u64;
+        unsafe { asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack, preserves_flags)) };
+        log!("  last bad address {:#018x}, often a stack overflow", cr2);
+    }
     if f.vector == PAGE_FAULT {
         let cr2: u64;
         unsafe { asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack, preserves_flags)) };
@@ -247,4 +253,22 @@ pub fn provoke() {
     unsafe {
         asm!("mov rsp, {}", "ud2", in(reg) 0xffff_ffff_0000_0000u64, options(noreturn))
     };
+}
+
+/// Recurse until the stack runs into its guard page.
+#[cfg(feature = "fault-stack")]
+pub fn provoke() {
+    #[inline(never)]
+    #[allow(unconditional_recursion)]
+    fn dive(n: u64) -> u64 {
+        let pad = core::hint::black_box([n; 64]);
+        dive(n + 1) + pad[0]
+    }
+    log!("depth {}", dive(0));
+}
+
+/// Kernel code must not be writable, even by the kernel.
+#[cfg(feature = "fault-write")]
+pub fn provoke() {
+    unsafe { core::ptr::write_volatile(trap_entry as *const () as *mut u8, 0) };
 }

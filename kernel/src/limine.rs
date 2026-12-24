@@ -1,7 +1,7 @@
 //! Minimal hand-rolled Limine boot protocol bindings.
 //!
-//! We only need the framebuffer request for the splash, so rather than pull in
-//! a crate we declare the structures directly. Layout must match the protocol
+//! We need only a handful of requests, so rather than pull in a crate we declare
+//! the structures directly. Layout must match the protocol
 //! exactly; see limine's PROTOCOL.md.
 
 use core::cell::UnsafeCell;
@@ -15,6 +15,7 @@ const COMMON_MAGIC: [u64; 2] = [0xc7b1_dd30_df4c_8b88, 0x0a82_e883_a194_f07b];
 static BASE_REVISION: [u64; 3] = [0xf956_2b2d_5c95_a6c8, 0x6a7b_3849_4453_6bdc, 2];
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct Framebuffer {
     pub address: *mut u8,
     pub width: u64,
@@ -28,12 +29,7 @@ pub struct Framebuffer {
     pub green_mask_shift: u8,
     pub blue_mask_size: u8,
     pub blue_mask_shift: u8,
-    pub unused: [u8; 7],
-    pub edid_size: u64,
-    pub edid: *mut u8,
-    // revision 1+
-    pub mode_count: u64,
-    pub modes: *mut *mut u8,
+    // EDID and the mode list follow; we use neither.
 }
 
 #[repr(C)]
@@ -43,50 +39,99 @@ pub struct FramebufferResponse {
     pub framebuffers: *mut *mut Framebuffer,
 }
 
+/// A request the bootloader answers by filling in `response` before we run.
 #[repr(C)]
-pub struct FramebufferRequest {
+pub struct Request<T> {
     id: [u64; 4],
     revision: u64,
-    response: UnsafeCell<*mut FramebufferResponse>,
+    response: UnsafeCell<*const T>,
 }
 
-// The bootloader writes `response` before our code runs; single-threaded after.
-unsafe impl Sync for FramebufferRequest {}
+// Written once, by the bootloader, before our code runs.
+unsafe impl<T> Sync for Request<T> {}
 
-impl FramebufferRequest {
-    const fn new() -> Self {
+impl<T> Request<T> {
+    const fn new(a: u64, b: u64) -> Self {
         Self {
-            id: [
-                COMMON_MAGIC[0],
-                COMMON_MAGIC[1],
-                0x9d58_27dc_d881_dd75,
-                0xa314_8604_f6fa_b11b,
-            ],
+            id: [COMMON_MAGIC[0], COMMON_MAGIC[1], a, b],
             revision: 0,
-            response: UnsafeCell::new(core::ptr::null_mut()),
+            response: UnsafeCell::new(core::ptr::null()),
         }
     }
 
-    /// The first framebuffer the bootloader handed us, if any.
-    pub fn first(&self) -> Option<&'static Framebuffer> {
-        unsafe {
-            let resp = *self.response.get();
-            if resp.is_null() || (*resp).framebuffer_count == 0 {
-                return None;
-            }
-            let fb = *(*resp).framebuffers;
-            if fb.is_null() {
-                None
-            } else {
-                Some(&*fb)
-            }
-        }
+    /// The answer, if there was one. Invalid once bootloader memory has been
+    /// reclaimed.
+    pub fn get(&self) -> Option<&'static T> {
+        // Volatile: as far as the compiler knows, nobody ever wrote this.
+        unsafe { self.response.get().read_volatile().as_ref() }
     }
+}
+
+#[repr(C)]
+pub struct Hhdm {
+    revision: u64,
+    pub offset: u64,
+}
+
+#[repr(C)]
+pub struct KernelAddress {
+    revision: u64,
+    pub physical_base: u64,
+    pub virtual_base: u64,
+}
+
+pub const MEM_USABLE: u64 = 0;
+pub const MEM_RESERVED: u64 = 1;
+pub const MEM_BAD: u64 = 4;
+pub const MEM_BOOTLOADER: u64 = 5;
+pub const MEM_FRAMEBUFFER: u64 = 7;
+
+#[repr(C)]
+pub struct MemEntry {
+    pub base: u64,
+    pub length: u64,
+    pub kind: u64,
+}
+
+#[repr(C)]
+pub struct MemoryMap {
+    revision: u64,
+    count: u64,
+    entries: *const &'static MemEntry,
 }
 
 #[used]
 #[link_section = ".requests"]
-pub static FRAMEBUFFER: FramebufferRequest = FramebufferRequest::new();
+static FRAMEBUFFER: Request<FramebufferResponse> =
+    Request::new(0x9d58_27dc_d881_dd75, 0xa314_8604_f6fa_b11b);
+
+#[used]
+#[link_section = ".requests"]
+pub static HHDM: Request<Hhdm> = Request::new(0x48dc_f1cb_8ad2_b852, 0x6398_4e95_9a98_244b);
+
+#[used]
+#[link_section = ".requests"]
+pub static KERNEL_ADDRESS: Request<KernelAddress> =
+    Request::new(0x71ba_7686_3cc5_5f63, 0xb264_4a48_c516_a487);
+
+#[used]
+#[link_section = ".requests"]
+static MEMORY_MAP: Request<MemoryMap> =
+    Request::new(0x67cf_3d9d_378a_806f, 0xe304_acdf_c50c_3c62);
+
+/// A copy of the first framebuffer's description, if there is one.
+pub fn framebuffer() -> Option<Framebuffer> {
+    let r = FRAMEBUFFER.get()?;
+    if r.framebuffer_count == 0 {
+        return None;
+    }
+    unsafe { (*r.framebuffers).as_ref().copied() }
+}
+
+pub fn memory_map() -> &'static [&'static MemEntry] {
+    let m = MEMORY_MAP.get().expect("no memory map");
+    unsafe { core::slice::from_raw_parts(m.entries, m.count as usize) }
+}
 
 /// Start/end markers so the bootloader can find our requests quickly.
 #[used]

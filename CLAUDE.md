@@ -10,7 +10,8 @@ against it.
 Phase 1: a bootable hybrid BIOS/UEFI ISO that loads a bare-metal
 `no_std` Rust kernel and plays the Gotham boot splash on the framebuffer.
 CPU exceptions are
-reported over serial. No memory management, scheduler, filesystem or AI yet.
+reported over serial. The kernel manages its own memory. No scheduler,
+filesystem or AI yet.
 
 ## Layout
 
@@ -30,6 +31,8 @@ kernel/src/
   gdt.rs       segments, TSS, fault stacks
   trap.rs      IDT, exception reports, deliberate faults for tests
   io.rs        port I/O
+  sync.rs      `Lock`: masks interrupts while held
+  mem/         frame allocator, page tables, heap, kernel stacks
   mathx.rs     the float helpers core doesn't provide
 boot/limine.conf
 scripts/build-iso.sh, scripts/run-qemu.sh
@@ -53,8 +56,8 @@ the default PATH; the scripts add it themselves.
 Test a boot by what it says on the serial port:
 
 ```sh
+./scripts/guard.sh ./scripts/test-all.sh         # everything; run before a commit
 ./scripts/guard.sh ./scripts/boot-test.py --expect 'boot: sequence complete'
-VOS_FEATURES=fault-page ./scripts/build-iso.sh   # or fault-double
 ```
 
 Run every build and emulator through `./scripts/guard.sh <command>`, one at a
@@ -67,8 +70,12 @@ exhaustion. The pilot plan and design decisions are in `docs/DESIGN.md`.
   and stops. Interrupts are still masked; there are no handlers for them yet.
 - **The kernel is soft-float.** It uses no vector registers, so trap entry does
   not save them.
-- **No allocator.** Every buffer is a `static` in `.bss`. The raster masks come
-  from a bump arena in `raster.rs`.
+- **The splash predates the heap.** Its buffers are `static`s in `.bss`, and its
+  masks come from a bump arena in `raster.rs`. New code can use `alloc`.
+- **Bootloader data dies early.** `mem::reclaim_bootloader` frees it. Copy
+  anything you need from `limine.rs` before then.
+- **Pages are never writable and executable.** Build new mappings through
+  `mem::paging`.
 - **No `std` float math.** `sqrt`, `exp`, `ceil` etc. live in `mathx.rs`.
   Transcendentals are banned from per-frame loops — the splash has to stay
   smooth under full CPU emulation, where a software `expf` per pixel is the

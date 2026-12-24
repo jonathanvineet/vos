@@ -6,8 +6,11 @@ description = "VOS kernel — Phase 1 boot splash"
 
 [features]
 # Deliberate faults, used only by the boot tests.
-fault-page = []
-fault-double = []
+fault = []
+fault-page = ["fault"]    # read an unmapped address
+fault-double = ["fault"]  # fault with an unusable stack
+fault-stack = ["fault"]   # overflow the kernel stack
+fault-write = ["fault"]   # write to kernel code
 
 [dependencies]
 
