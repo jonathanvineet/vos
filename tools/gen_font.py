@@ -6,14 +6,23 @@ as filled shapes or a bitmap. The kernel sweeps a round pen along these
 polylines and bakes the result, so weight is a parameter and the type stays
 smooth at any size.
 
-Coordinates run x 0.0..0.60 and y 0.0 (cap line) .. 1.0 (baseline). The face is
+Coordinates run x 0.0..0.60 and y 0.0 (cap line) .. 1.0 (baseline) .. 1.26
+(descender). Lowercase stands on the baseline and reaches up to XH. The face is
 monospaced, advance 0.72 of cap height.
 
-Two things to watch when editing:
+Stems belong at x 0.08, 0.30 or 0.52 where possible: `font::Face::bake_text`
+puts those three on whole pixels, and snaps any exactly vertical or horizontal
+segment, which is what keeps small text sharp. Look at the result with
+tools/preview_font.py, at actual size.
+
+Things to watch when editing:
   * An arc that sweeps much past ~250 degrees closes up visually. Two such arcs
     make an S read as an 8 -- which is exactly what the first cut of this font
     did.
   * Where two arcs join, match their tangents or the join shows as a kink.
+  * `font` holds 8 strokes and 256 points for one character; this checks both.
+  * 0, 1, I and . exist twice. The splash keeps its plain forms (DISPLAY); text
+    uses forms that cannot be taken for O, l or |.
 
 Usage:  python3 tools/gen_font.py
 """
@@ -79,37 +88,116 @@ G['7'] = [[(0.05,0.02),(0.55,0.02),(0.24,1.00)]]
 G['8'] = [arc(0.30,0.255,0.21,0.255,0,360,20), arc(0.30,0.745,0.245,0.255,0,360,20)]
 G['9'] = [[(0.10,0.94),(0.24,0.995),(0.38,0.93),(0.48,0.74),(0.53,0.48),(0.54,0.30)],
           arc(0.30,0.30,0.24,0.30,0,360,19)]
-G['.'] = [[(0.29,0.97),(0.31,0.97)]]
-G[','] = [[(0.31,0.95),(0.24,1.10)]]
+
+# --- lowercase ------------------------------------------------------------
+XH = 0.32   # y of the x-height line
+XM = 0.66   # half way between it and the baseline
+DESC = 1.26
+
+
+def dot(x, y):
+    """A point with some size to it: a loop as small as the pen."""
+    return [(x-0.035,y-0.07),(x+0.035,y-0.07),(x+0.035,y),(x-0.035,y),(x-0.035,y-0.07)]
+
+
+bowl_r = [(0.08,0.50)] + arc(0.30,XM,0.22,0.34,125,-125,17) + [(0.08,0.82)]
+bowl_l = [(0.60-x,y) for x, y in bowl_r]
+arch = arc(0.30,0.57,0.22,0.25,180,0,13) + [(0.52,1.00)]
+hook = arc(0.30,1.06,0.22,0.20,0,-145,10)
+
+G['a'] = [arc(0.30,0.53,0.22,0.21,150,0,11) + [(0.52,1.00)],
+          [(0.52,XM),(0.28,XM)] + arc(0.28,0.83,0.20,0.17,90,270,11) + [(0.34,1.00),(0.52,0.86)]]
+G['b'] = [[(0.08,0.00),(0.08,1.00)], bowl_r]
+G['c'] = [arc(0.31,XM,0.23,0.34,48,312,19)]
+G['d'] = [[(0.52,0.00),(0.52,1.00)], bowl_l]
+G['e'] = [[(0.08,XM),(0.52,XM)] + arc(0.30,XM,0.22,0.34,0,308,21)[1:]]
+G['f'] = [arc(0.48,0.22,0.18,0.22,70,180,8) + [(0.30,1.00)], [(0.08,XH),(0.52,XH)]]
+G['g'] = [bowl_l, [(0.52,XH),(0.52,1.06)] + hook[1:]]
+G['h'] = [[(0.08,0.00),(0.08,1.00)], arch]
+G['i'] = [dot(0.30,0.07), [(0.12,XH),(0.30,XH),(0.30,1.00)], [(0.08,1.00),(0.52,1.00)]]
+G['j'] = [dot(0.36,0.07), [(0.16,XH),(0.36,XH),(0.36,1.06)] + arc(0.18,1.06,0.18,0.20,0,-130,8)[1:]]
+G['k'] = [[(0.08,0.00),(0.08,1.00)], [(0.50,XH),(0.08,0.74)], [(0.22,0.62),(0.53,1.00)]]
+G['l'] = [[(0.10,0.00),(0.30,0.00),(0.30,0.80)] + arc(0.50,0.80,0.20,0.20,180,270,7)[1:]]
+G['m'] = [[(0.08,XH),(0.08,1.00)],
+          arc(0.19,0.46,0.11,0.14,180,0,9) + [(0.30,1.00)],
+          arc(0.41,0.46,0.11,0.14,180,0,9) + [(0.52,1.00)]]
+G['n'] = [[(0.08,XH),(0.08,1.00)], arch]
+G['o'] = [arc(0.30,XM,0.22,0.34,0,360,25)]
+G['p'] = [[(0.08,XH),(0.08,DESC)], bowl_r]
+G['q'] = [[(0.52,XH),(0.52,DESC)], bowl_l]
+G['r'] = [[(0.08,XH),(0.08,1.00)], arc(0.32,0.57,0.24,0.25,180,40,11)]
+G['s'] = [arc(0.30,0.49,0.20,0.17,28,270,15) + arc(0.30,0.83,0.22,0.17,90,-152,15)[1:]]
+G['t'] = [[(0.30,0.06),(0.30,0.80)] + arc(0.50,0.80,0.20,0.20,180,270,7)[1:], [(0.08,XH),(0.52,XH)]]
+G['u'] = [[(0.08,XH),(0.08,0.75)] + arc(0.30,0.75,0.22,0.25,180,360,13)[1:], [(0.52,XH),(0.52,1.00)]]
+G['v'] = [[(0.06,XH),(0.30,1.00),(0.54,XH)]]
+G['w'] = [[(0.02,XH),(0.16,1.00),(0.30,0.46),(0.44,1.00),(0.58,XH)]]
+G['x'] = [[(0.08,XH),(0.52,1.00)], [(0.52,XH),(0.08,1.00)]]
+G['y'] = [[(0.08,XH),(0.08,0.75)] + arc(0.30,0.75,0.22,0.25,180,360,13)[1:],
+          [(0.52,XH),(0.52,1.06)] + hook[1:]]
+G['z'] = [[(0.08,XH),(0.52,XH),(0.08,1.00),(0.52,1.00)]]
+
+# --- punctuation ----------------------------------------------------------
+comma = lambda x, y: [(x+0.03,y-0.05),(x+0.02,y+0.03),(x-0.07,y+0.18)]
+G['.'] = [dot(0.30,1.00)]
+G[','] = [dot(0.31,1.00), comma(0.31,1.00)]
+G[':'] = [dot(0.30,0.50), dot(0.30,1.00)]
+G[';'] = [dot(0.31,0.50), dot(0.31,1.00), comma(0.31,1.00)]
+G['!'] = [[(0.30,0.00),(0.30,0.68)], dot(0.30,1.00)]
+G['?'] = [arc(0.30,0.24,0.21,0.24,200,-30,15) + [(0.30,0.50),(0.30,0.66)], dot(0.30,1.00)]
+G["'"] = [[(0.30,0.00),(0.30,0.26)]]
+G['"'] = [[(0.19,0.00),(0.19,0.26)], [(0.41,0.00),(0.41,0.26)]]
+G['`'] = [[(0.18,-0.02),(0.38,0.20)]]
 G['-'] = [[(0.12,0.52),(0.48,0.52)]]
-G['_'] = [[(0.05,1.06),(0.55,1.06)]]
+G['_'] = [[(0.02,1.16),(0.58,1.16)]]
+G['~'] = [[(0.05,0.60)] + arc(0.18,0.56,0.13,0.13,160,40,7) + arc(0.42,0.48,0.13,0.13,220,340,7) + [(0.55,0.44)]]
 G['/'] = [[(0.05,1.05),(0.55,-0.05)]]
-G[':'] = [[(0.29,0.36),(0.31,0.36)], [(0.29,0.86),(0.31,0.86)]]
-G["'"] = [[(0.30,0.00),(0.30,0.22)]]
-G['!'] = [[(0.30,0.00),(0.30,0.68)], [(0.29,0.97),(0.31,0.97)]]
-G['?'] = [arc(0.30,0.24,0.21,0.24,200,-30,15) + [(0.30,0.50),(0.30,0.66)],
-          [(0.29,0.97),(0.31,0.97)]]
-G['('] = [arc(0.46,0.50,0.26,0.55,130,230,11)]
-G[')'] = [arc(0.14,0.50,0.26,0.55,-50,50,11)]
-G['['] = [[(0.42,0.00),(0.20,0.00),(0.20,1.00),(0.42,1.00)]]
-G[']'] = [[(0.18,0.00),(0.40,0.00),(0.40,1.00),(0.18,1.00)]]
-G['+'] = [[(0.10,0.50),(0.50,0.50)], [(0.30,0.30),(0.30,0.70)]]
-G['='] = [[(0.10,0.38),(0.50,0.38)], [(0.10,0.62),(0.50,0.62)]]
-G['<'] = [[(0.45,0.20),(0.15,0.50),(0.45,0.80)]]
-G['>'] = [[(0.15,0.20),(0.45,0.50),(0.15,0.80)]]
+G['\\'] = [[(0.05,-0.05),(0.55,1.05)]]
+G['|'] = [[(0.30,-0.08),(0.30,1.20)]]
+G['('] = [arc(0.50,0.52,0.28,0.62,122,238,13)]
+G[')'] = [arc(0.10,0.52,0.28,0.62,58,-58,13)]
+G['['] = [[(0.46,-0.06),(0.22,-0.06),(0.22,1.12),(0.46,1.12)]]
+G[']'] = [[(0.14,-0.06),(0.38,-0.06),(0.38,1.12),(0.14,1.12)]]
+brace = [(0.50,-0.06),(0.40,-0.06),(0.30,0.06),(0.30,0.40),(0.10,0.53),(0.30,0.66),(0.30,1.00),(0.40,1.12),(0.50,1.12)]
+G['{'] = [brace]
+G['}'] = [[(0.60-x,y) for x, y in brace]]
+G['+'] = [[(0.08,0.54),(0.52,0.54)], [(0.30,0.32),(0.30,0.76)]]
+G['='] = [[(0.08,0.40),(0.52,0.40)], [(0.08,0.66),(0.52,0.66)]]
+G['<'] = [[(0.50,0.20),(0.10,0.53),(0.50,0.86)]]
+G['>'] = [[(0.10,0.20),(0.50,0.53),(0.10,0.86)]]
+G['^'] = [[(0.10,0.34),(0.30,0.00),(0.50,0.34)]]
+G['*'] = [[(0.30,0.14),(0.30,0.66)], [(0.08,0.27),(0.52,0.53)], [(0.52,0.27),(0.08,0.53)]]
+G['#'] = [[(0.19,0.08),(0.19,0.92)], [(0.41,0.08),(0.41,0.92)],
+          [(0.02,0.34),(0.58,0.34)], [(0.02,0.66),(0.58,0.66)]]
+G['$'] = [arc(0.30,0.29,0.21,0.21,22,270,15) + arc(0.30,0.71,0.21,0.21,90,-153,15)[1:],
+          [(0.30,-0.10),(0.30,1.10)]]
+G['%'] = [arc(0.13,0.20,0.11,0.18,0,360,13), arc(0.47,0.80,0.11,0.18,0,360,13), [(0.52,0.04),(0.08,0.96)]]
+G['&'] = [[(0.56,1.00),(0.17,0.40)] + arc(0.29,0.21,0.17,0.21,205,-40,11)
+          + [(0.16,0.56)] + arc(0.27,0.76,0.21,0.24,130,300,9) + [(0.54,0.62)]]
+G['@'] = [[(0.40,0.36),(0.40,0.64)] + arc(0.48,0.62,0.08,0.10,180,360,6) + arc(0.30,0.50,0.27,0.50,0,300,22),
+          arc(0.30,0.50,0.10,0.15,0,360,13)]
 
-ORDER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,-_/:'!?()[]+=<> "
-ESC = {"'": "\\'", "\\": "\\\\"}
+# The splash's forms, then the ones for text.
+DISPLAY = {'0': G['0'], '1': G['1'], 'I': G['I'], '.': [[(0.29,0.97),(0.31,0.97)]]}
+G['0'] = [arc(0.30,0.50,0.22,0.50,0,360,28), [(0.30,0.44),(0.30,0.56)]]
+G['1'] = [[(0.10,0.22),(0.30,0.00),(0.30,1.00)], [(0.08,1.00),(0.52,1.00)]]
+G['I'] = [[(0.30,0.00),(0.30,1.00)], [(0.10,0.00),(0.50,0.00)], [(0.10,1.00),(0.50,1.00)]]
 
-arms = []
-for ch in ORDER:
-    if ch == " ":
-        arms.append("        b' ' => &[],")
-        continue
-    body = ",\n            ".join(
-        "&[%s]" % ", ".join("(%.4f, %.4f)" % p for p in pl) for pl in G[ch]
-    )
-    arms.append("        b'%s' => &[\n            %s,\n        ]," % (ESC.get(ch, ch), body))
+# Shown for anything the face cannot set.
+MISSING = [[(0.08,-0.08),(0.52,-0.08),(0.52,1.16),(0.08,1.16),(0.08,-0.08)]]
+
+
+def rust(pl, pad):
+    assert len(pl) <= 8 and sum(map(len, pl)) <= 256
+    sep = ",\n" + pad + "    "
+    return "&[\n%s    %s,\n%s]" % (pad, sep.join(
+        "&[%s]" % ", ".join("(%.4f, %.4f)" % q for q in line) for line in pl), pad)
+
+
+table = []
+for code in range(0x20, 0x7F):
+    ch = chr(code)
+    table.append("    // %s\n    %s," % ("space" if ch == " " else ch, "&[]" if ch == " " else rust(G[ch], "    ")))
+display = ["        b'%s' => %s," % (ch, rust(pl, "        ")) for ch, pl in DISPLAY.items()]
 
 open(OUT, "w").write(
     '''//! Outlines for the VOS system face.
@@ -121,22 +209,42 @@ open(OUT, "w").write(
 //! and bakes the result, so the type stays smooth at any size and its weight is
 //! a parameter rather than a redraw.
 //!
-//! Coordinates run x 0.0..0.60 and y 0.0 (cap line) .. 1.0 (baseline), which
-//! the face scales to the cap height it was asked for.
+//! Coordinates run x 0.0..0.60 and y 0.0 (cap line) .. 1.0 (baseline) .. %.2f
+//! (descender), which the face scales to the cap height it was asked for.
 
 use crate::raster::Point;
 
-/// Every character the face can set.
-pub const CHARSET: &[u8] = b"%s";
+/// One character: a set of centre-line strokes.
+pub type Glyph = &'static [&'static [Point]];
 
-/// Centre-line strokes for one character. Empty for space and the unmapped.
-pub fn strokes(ch: u8) -> &'static [&'static [Point]] {
-    match ch {
+/// First character in `GLYPHS`; the rest follow in ASCII order up to `~`.
+pub const FIRST: u8 = b' ';
+
+/// y of the line lowercase letters reach up to.
+pub const X_LINE: f32 = %.2f;
+
+/// Lowest point of g, j, p, q and y.
+pub const DESCENDER: f32 = %.2f;
+
+/// Printable ASCII.
+#[rustfmt::skip]
+pub static GLYPHS: [Glyph; %d] = [
 %s
-        _ => &[],
-    }
+];
+
+/// Shown for anything the face cannot set: an empty box, taller than any letter.
+#[rustfmt::skip]
+pub static MISSING: Glyph = %s;
+
+/// Plainer forms for the splash, where nothing can be mistaken for them.
+#[rustfmt::skip]
+pub fn display(ch: u8) -> Option<Glyph> {
+    Some(match ch {
+%s
+        _ => return None,
+    })
 }
 '''
-    % (ORDER, "\n".join(arms))
+    % (DESC, XH, DESC, len(table), "\n".join(table), rust(MISSING, ""), "\n".join(display))
 )
-print("%s: %d characters" % (OUT, len(ORDER)))
+print("%s: %d characters" % (OUT, len(table)))

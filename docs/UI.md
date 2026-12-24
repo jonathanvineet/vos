@@ -56,20 +56,26 @@ One face, monospaced. Sizes are cap heights, as `Face::bake` takes them.
 |---|---|---|---|---|---|---|
 | Label | 9 | 1.15 | 1 | 7 | 16 | column heads, hints, badges |
 | Body | 10 | 1.2 | 1 | 8 | 18 | everything by default, terminal, editor |
-| Input | 12 | 1.4 | 1 | 9 | 20 | intent bar, dialog titles |
-| Head | 15 | 1.7 | 1 | 11 | 24 | launcher and crash headings |
-| Figure | 20 | 2.2 | 2 | 16 | 32 | system monitor numbers |
+| Input | 12 | 1.3 | 1 | 9 | 21 | intent bar, dialog titles |
+| Head | 15 | 1.7 | 1 | 11 | 25 | launcher and crash headings |
+| Figure | 20 | 2.2 | 2 | 16 | 33 | system monitor numbers |
 
-Text is placed by its cap line: `y = top + (height - cap) / 2`. Truncate with
+Text is placed by its cap line: `y = top + (height - cap) / 2`, for capitals and
+lowercase alike, so mixed labels share a baseline. Truncate with
 `...` at the end, except paths, which lose their middle.
 
-**The face must grow before step 9.** It has capitals only and `Face::index`
-folds lowercase to capitals, so file names, terminal output and source code
-would be shown wrongly. It also has no `" # $ % & * ; @ \ ^ ` { | } ~`. Needed in
-`gen_font.py` and `font.rs`: all 95 printable ASCII characters, x-height 0.68 of
-cap, descender 0.26, `masks` widened from 64 to 96, and no case folding. Labels
-in this document are written in sentence case and assume that work is done; until
-then they appear in capitals.
+Bake these with `Face::bake_text`, which fits strokes to the pixel grid; `bake`
+is for the splash. Keep the pen widths: 1.3 at Input is crisp and 1.4 is not.
+`Face::line` is the line height above, and `Face::descent` is the room to leave
+below the baseline (3, 4, 4, 5 and 7 px in table order). A box that clips text
+must include it, or g, j, p, q and y lose their tails.
+
+The face covers printable ASCII, 0x20 to 0x7E, in mixed case. Anything else shows
+as one tall empty box per character. Labels are sentence case. Never set a file
+name, a path, a command or the user's own words in capitals: case is part of
+them. Zero is dotted, `1` and `I` have feet, and `l` has a tail.
+
+`build/font/`, from `tools/preview_font.py`, shows every style at actual size.
 
 ## Spacing
 
