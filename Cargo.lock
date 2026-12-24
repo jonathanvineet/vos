@@ -7,6 +7,10 @@ name = "vos-abi"
 version = "0.1.0"
 
 [[package]]
+name = "vos-fs"
+version = "0.1.0"
+
+[[package]]
 name = "vos-kernel"
 version = "0.1.0"
 dependencies = [

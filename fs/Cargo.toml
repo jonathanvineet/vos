@@ -1,0 +1,9 @@
+[package]
+name = "vos-fs"
+version = "0.1.0"
+edition = "2021"
+description = "The VOS filesystem, independent of the kernel so it can be tested on the host"
+
+[lib]
+doctest = false
+bench = false
