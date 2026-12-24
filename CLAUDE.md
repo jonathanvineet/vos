@@ -7,12 +7,10 @@ against it.
 
 ## What exists today
 
-Phase 1: a bootable hybrid BIOS/UEFI ISO that loads a bare-metal
-`no_std` Rust kernel and plays the Gotham boot splash on the framebuffer.
-CPU exceptions are
-reported over serial. The kernel manages its own memory and
-handles the timer, keyboard and mouse. No scheduler,
-filesystem or AI yet.
+Phase 1: a bootable hybrid BIOS/UEFI ISO that loads a bare-metal `no_std` Rust
+kernel and plays the Gotham boot splash on the framebuffer. The kernel manages
+its own memory, handles the timer, keyboard and mouse, runs preemptive threads,
+and reports CPU exceptions over serial. No user mode, filesystem or AI yet.
 
 ## Layout
 
@@ -28,6 +26,7 @@ kernel/src/
   font.rs      the system face: bakes glyph outlines at an optical size
   theme.rs     Gotham palette — monochrome, no hue (see VISION.md)
   time.rs      TSC clock, calibrated once against the PIT, and the tick
+  sched.rs     threads, priorities with aging, preemption, sleep, park
   pic.rs       interrupt controllers
   input.rs     PS/2 keyboard and mouse, decoded into an event queue
   serial.rs    COM1 debug log, the `log!` macro

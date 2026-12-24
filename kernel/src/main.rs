@@ -22,6 +22,7 @@ mod mathx;
 mod mem;
 mod pic;
 mod raster;
+mod sched;
 mod serial;
 mod sync;
 mod theme;
@@ -145,6 +146,17 @@ extern "C" fn start() -> ! {
     };
     let ticking = time::start();
     log!("time: tick test {}", if ticking { "passed" } else { "FAILED" });
+
+    sched::init(sched::HIGH);
+    let threads_ok = match sched::self_test() {
+        Ok(()) => true,
+        Err(e) => {
+            log!("threads: self-test FAILED: {}", e);
+            false
+        }
+    };
+    log!("threads: self-test {}", if threads_ok { "passed" } else { "FAILED" });
+
     canvas::clear_display(fb);
 
     // Use the display whole if it fits, otherwise centre a viewport in it.
@@ -180,7 +192,7 @@ extern "C" fn start() -> ! {
         sub,
         small,
         status: [
-            if core_ok { "ONLINE" } else { "FAULT" },
+            if core_ok && threads_ok { "ONLINE" } else { "FAULT" },
             if mem_ok { "ONLINE" } else { "FAULT" },
             if ticking && keyboard && mouse { "ONLINE" } else { "FAULT" },
             "OFFLINE",
@@ -204,6 +216,7 @@ extern "C" fn start() -> ! {
         let t = time::now() - t0;
         render(&c, t, &scene);
         c.present(fb, &view);
+        sched::sleep_ms(4); // let everything else run between frames
         if !settled && t >= SETTLED {
             settled = true;
             log!("boot: sequence complete");

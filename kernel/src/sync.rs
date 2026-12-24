@@ -11,6 +11,28 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 const IF: u64 = 1 << 9;
 
+/// Interrupts are off while this exists, then return to how they were.
+pub struct Masked {
+    were_on: bool,
+}
+
+impl Masked {
+    pub fn new() -> Self {
+        let flags: u64;
+        // Not `nomem`: the compiler must not move protected accesses over it.
+        unsafe { asm!("pushfq", "pop {}", "cli", out(reg) flags) };
+        Self { were_on: flags & IF != 0 }
+    }
+}
+
+impl Drop for Masked {
+    fn drop(&mut self) {
+        if self.were_on {
+            unsafe { asm!("sti") };
+        }
+    }
+}
+
 pub struct Lock<T> {
     held: AtomicBool,
     value: UnsafeCell<T>,
@@ -20,7 +42,8 @@ unsafe impl<T: Send> Sync for Lock<T> {}
 
 pub struct Guard<'a, T> {
     lock: &'a Lock<T>,
-    interrupts_were_on: bool,
+    // Dropped after `Guard::drop` has released the lock.
+    _masked: Masked,
 }
 
 impl<T> Lock<T> {
@@ -30,13 +53,11 @@ impl<T> Lock<T> {
 
     #[track_caller]
     pub fn lock(&self) -> Guard<'_, T> {
-        let flags: u64;
-        // Not `nomem`: the compiler must not move protected accesses over it.
-        unsafe { asm!("pushfq", "pop {}", "cli", out(reg) flags) };
+        let masked = Masked::new();
         if self.held.swap(true, Ordering::Acquire) {
             panic!("lock taken twice");
         }
-        Guard { lock: self, interrupts_were_on: flags & IF != 0 }
+        Guard { lock: self, _masked: masked }
     }
 }
 
@@ -56,8 +77,5 @@ impl<T> DerefMut for Guard<'_, T> {
 impl<T> Drop for Guard<'_, T> {
     fn drop(&mut self) {
         self.lock.held.store(false, Ordering::Release);
-        if self.interrupts_were_on {
-            unsafe { asm!("sti") };
-        }
     }
 }

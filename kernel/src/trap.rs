@@ -6,7 +6,7 @@
 
 use crate::canvas::Shared;
 use crate::gdt::{self, TablePtr};
-use crate::{input, log, pic, time};
+use crate::{input, log, pic, sched, time};
 use core::arch::{asm, global_asm};
 use core::cell::UnsafeCell;
 use core::mem::size_of;
@@ -184,6 +184,10 @@ extern "C" fn trap_entry(f: &mut Frame) {
             _ => {}
         }
         pic::done(irq);
+        if irq == 0 {
+            // May switch threads. This one resumes here when it next runs.
+            sched::tick();
+        }
         return;
     }
     fatal(f)
