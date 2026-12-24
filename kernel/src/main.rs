@@ -15,10 +15,12 @@ mod emblem;
 mod font;
 mod gdt;
 mod glyphs;
+mod input;
 mod io;
 mod limine;
 mod mathx;
 mod mem;
+mod pic;
 mod raster;
 mod serial;
 mod sync;
@@ -48,10 +50,13 @@ mod layout {
 const LOG: [(&str, f32); 5] = [
     ("SYSTEM CORE", 5.60),
     ("MEMORY MAP", 6.15),
-    ("CAPABILITY MANAGER", 6.70),
+    ("CLOCK AND INPUT", 6.70),
     ("CONTEXT ENGINE", 7.25),
     ("INTENT INTERFACE", 7.80),
 ];
+
+/// When the boot sequence has finished arriving, in seconds.
+const SETTLED: f32 = 9.6;
 
 const KERNEL_STACK: u64 = 128 * 1024;
 
@@ -133,7 +138,13 @@ extern "C" fn start() -> ! {
     #[cfg(feature = "fault")]
     trap::provoke();
 
-    time::init();
+    let (keyboard, mouse) = unsafe {
+        pic::init();
+        time::init();
+        input::init()
+    };
+    let ticking = time::start();
+    log!("time: tick test {}", if ticking { "passed" } else { "FAILED" });
     canvas::clear_display(fb);
 
     // Use the display whole if it fits, otherwise centre a viewport in it.
@@ -171,19 +182,29 @@ extern "C" fn start() -> ! {
         status: [
             if core_ok { "ONLINE" } else { "FAULT" },
             if mem_ok { "ONLINE" } else { "FAULT" },
-            "OFFLINE",
+            if ticking && keyboard && mouse { "ONLINE" } else { "FAULT" },
             "OFFLINE",
             "OFFLINE",
         ],
     };
 
-    let t0 = time::now();
+    let mut t0 = time::now();
     let mut settled = false;
     loop {
+        while let Some(event) = input::next() {
+            #[cfg(feature = "input-log")]
+            log!("event: {:?}", event);
+            // Any key skips to the end of the sequence.
+            if let input::Event::Key { down: true, .. } = event {
+                if !settled {
+                    t0 = time::now() - SETTLED;
+                }
+            }
+        }
         let t = time::now() - t0;
         render(&c, t, &scene);
         c.present(fb, &view);
-        if !settled && t > 9.6 {
+        if !settled && t >= SETTLED {
             settled = true;
             log!("boot: sequence complete");
         }
@@ -205,9 +226,9 @@ fn render(c: &Canvas, t: f32, s: &Scene) {
     let mut beam = smoothstep(0.60, 2.60, t) * 0.88;
     beam *= 1.0 - 0.50 * pulse(1.05, 1.16, t);
     beam *= 1.0 - 0.34 * pulse(1.44, 1.54, t);
-    if t > 9.6 {
+    if t > SETTLED {
         // Settle into a slow breath once the sequence is done.
-        let phase = ((t - 9.6) * 0.5) % 2.0;
+        let phase = ((t - SETTLED) * 0.5) % 2.0;
         let b = if phase < 1.0 { phase } else { 2.0 - phase };
         beam *= 0.93 + 0.07 * b;
     }

@@ -6,7 +6,7 @@
 
 use crate::canvas::Shared;
 use crate::gdt::{self, TablePtr};
-use crate::log;
+use crate::{input, log, pic, time};
 use core::arch::{asm, global_asm};
 use core::cell::UnsafeCell;
 use core::mem::size_of;
@@ -171,6 +171,19 @@ pub fn self_test() -> bool {
 extern "C" fn trap_entry(f: &mut Frame) {
     if f.vector == BREAKPOINT {
         BREAKPOINTS.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    if (pic::FIRST_VECTOR..pic::FIRST_VECTOR + 16).contains(&f.vector) {
+        let irq = (f.vector - pic::FIRST_VECTOR) as u8;
+        if pic::spurious(irq) {
+            return;
+        }
+        match irq {
+            0 => time::interrupt(),
+            1 | 12 => input::interrupt(),
+            _ => {}
+        }
+        pic::done(irq);
         return;
     }
     fatal(f)

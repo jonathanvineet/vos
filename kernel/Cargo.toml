@@ -6,6 +6,7 @@ description = "VOS kernel — Phase 1 boot splash"
 
 [features]
 # Deliberate faults, used only by the boot tests.
+input-log = []            # print input events to the serial log
 fault = []
 fault-page = ["fault"]    # read an unmapped address
 fault-double = ["fault"]  # fault with an unusable stack

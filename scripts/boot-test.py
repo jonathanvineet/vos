@@ -22,6 +22,8 @@ BAD = ("KERNEL PANIC", "EXCEPTION")
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--expect", action="append", required=True)
+    ap.add_argument("--send", action="append", default=[], metavar="AFTER=>CMD",
+                    help="send a QEMU monitor command once AFTER has appeared")
     ap.add_argument("--uefi", action="store_true")
     ap.add_argument("--shot", help="save a PNG of the screen at the end (macOS)")
     ap.add_argument("--timeout", type=float, default=60)
@@ -51,6 +53,7 @@ def main():
         vm.stdin.flush()
 
     allowed = [b for b in BAD if any(b in e for e in a.expect)]
+    sends = [s.split("=>", 1) for s in a.send]
     error = None
     try:
         while True:
@@ -60,6 +63,9 @@ def main():
                 time.sleep(1)  # let the report finish
                 error = f"unexpected {bad[0]}"
                 break
+            while sends and sends[0][0] in text:
+                monitor(sends.pop(0)[1])
+                time.sleep(0.15)
             pos, missing = 0, None
             for e in a.expect:
                 i = text.find(e, pos)

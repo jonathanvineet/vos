@@ -10,7 +10,8 @@ against it.
 Phase 1: a bootable hybrid BIOS/UEFI ISO that loads a bare-metal
 `no_std` Rust kernel and plays the Gotham boot splash on the framebuffer.
 CPU exceptions are
-reported over serial. The kernel manages its own memory. No scheduler,
+reported over serial. The kernel manages its own memory and
+handles the timer, keyboard and mouse. No scheduler,
 filesystem or AI yet.
 
 ## Layout
@@ -26,7 +27,9 @@ kernel/src/
   glyphs.rs    GENERATED font outlines — see tools/gen_font.py
   font.rs      the system face: bakes glyph outlines at an optical size
   theme.rs     Gotham palette — monochrome, no hue (see VISION.md)
-  time.rs      TSC clock, calibrated once against the PIT
+  time.rs      TSC clock, calibrated once against the PIT, and the tick
+  pic.rs       interrupt controllers
+  input.rs     PS/2 keyboard and mouse, decoded into an event queue
   serial.rs    COM1 debug log, the `log!` macro
   gdt.rs       segments, TSS, fault stacks
   trap.rs      IDT, exception reports, deliberate faults for tests
@@ -67,7 +70,9 @@ exhaustion. The pilot plan and design decisions are in `docs/DESIGN.md`.
 ## Constraints that bite
 
 - **Exceptions halt the machine.** `trap.rs` prints a register report on COM1
-  and stops. Interrupts are still masked; there are no handlers for them yet.
+  and stops.
+- **Interrupt handlers must not allocate or block.** Data they share with other
+  code goes behind `sync::Lock`, held briefly.
 - **The kernel is soft-float.** It uses no vector registers, so trap entry does
   not save them.
 - **The splash predates the heap.** Its buffers are `static`s in `.bss`, and its
@@ -86,6 +91,6 @@ exhaustion. The pilot plan and design decisions are in `docs/DESIGN.md`.
   `raster::bake_strokes`, baked per optical size. Weight is a parameter. When
   editing glyphs, watch arc sweep: much past ~250 degrees and an arc closes up
   visually — two such arcs made the first `S` render as an `8`.
-- **Don't trust the PIT for elapsed time.** Its counter wraps every ~55 ms and
-  there is no interrupt to catch it, so a slow frame silently loses time. The
-  TSC is calibrated against it once at boot and used for everything after.
+- **Don't trust the PIT for elapsed time.** Its counter wraps every ~55 ms. It
+  calibrates the TSC once at boot, then only drives the periodic tick. Measure
+  with `time::micros`, not `time::ticks`.

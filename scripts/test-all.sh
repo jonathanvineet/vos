@@ -44,9 +44,25 @@ fault fault-write  --expect 'EXCEPTION 14 (page fault)' --expect 'protection vio
 fault fault-double --expect 'EXCEPTION 8 (double fault)'
 fault fault-stack  --expect 'EXCEPTION 8 (double fault)' --expect 'last bad address 0xffffd000'
 
+if build input-log; then
+    S='tick test passed'
+    check input --timeout 40 \
+        --send "$S=>sendkey a" --send "$S=>sendkey shift-b" \
+        --send "$S=>sendkey up" --send "$S=>sendkey ctrl-c" \
+        --send "$S=>mouse_move 12 -7" --send "$S=>mouse_button 1" \
+        --send "$S=>mouse_button 0" \
+        --expect "Char('a'), down: true" --expect "Char('a'), down: false" \
+        --expect "Char('B'), down: true" --expect 'key: Up, down: true' \
+        --expect "Char('c'), down: true, mods: Mods { shift: false, ctrl: true" \
+        --expect 'dx: 12, dy: -7' --expect 'buttons: 1' --expect 'buttons: 0'
+else
+    echo "FAIL  input (build)"; failed=1
+fi
+
 # Last, so build/vos.iso is left as the normal image.
 if build ""; then
-    OK=(--expect 'exception test passed' --expect 'self-test passed' --expect 'boot: sequence complete')
+    OK=(--expect 'exception test passed' --expect 'self-test passed'
+        --expect 'keyboard ready, mouse ready' --expect 'tick test passed' --expect 'boot: sequence complete')
     check bios "${OK[@]}" --shot build/boot.png
     check uefi --uefi "${OK[@]}" --shot build/boot-uefi.png
 else
