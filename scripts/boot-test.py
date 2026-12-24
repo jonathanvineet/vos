@@ -10,6 +10,7 @@ on a reset or early exit, or on a panic or exception that was not expected.
 import argparse
 import pathlib
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,8 @@ BAD = ("KERNEL PANIC", "EXCEPTION")
 
 
 def main():
+    # So that `finally` runs, and the emulator goes with us.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     ap = argparse.ArgumentParser()
     ap.add_argument("--expect", action="append", required=True)
     ap.add_argument("--send", action="append", default=[], metavar="AFTER=>CMD",

@@ -43,8 +43,21 @@ fi
 echo $$ > "$LOCK/pid"
 
 child=""
+# The job runs in its own process group, so that stopping it also stops an
+# emulator several levels down. Returns only once the whole group is gone.
+stop_job() {
+    [ -n "$child" ] || return 0
+    kill -TERM -- "-$child" 2>/dev/null
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        kill -0 -- "-$child" 2>/dev/null || break
+        sleep 0.3
+    done
+    kill -KILL -- "-$child" 2>/dev/null
+    wait "$child" 2>/dev/null
+    child=""
+}
 cleanup() {
-    [ -n "$child" ] && kill "$child" 2>/dev/null
+    stop_job
     rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null
 }
 trap cleanup EXIT
@@ -59,8 +72,10 @@ fi
 export VOS_GUARDED=1
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 # <&0 keeps stdin, which bash would otherwise take away from a background job.
+set -m
 "$@" <&0 &
 child=$!
+set +m
 peak=0
 while kill -0 "$child" 2>/dev/null; do
     rss="$(ps -axo pid=,ppid=,rss= | awk -v r="$child" '
@@ -70,13 +85,12 @@ while kill -0 "$child" 2>/dev/null; do
     f="$(free_pct)"; f="${f:-100}"
     if [ "$(pressure)" -ge 4 ] || [ "$f" -lt "$STOP_FREE_PCT" ]; then
         echo "guard: host memory critical (${f}% free): stopping this job" >&2
-        pkill -TERM -P "$child" 2>/dev/null; kill "$child" 2>/dev/null
-        wait "$child" 2>/dev/null; child=""
+        stop_job
         exit 75
     fi
     sleep 1
 done
 wait "$child"; status=$?
-child=""
+stop_job # anything the job left behind
 echo "guard: peak ${peak} MB, host now $(free_pct)% free" >&2
 exit "$status"
