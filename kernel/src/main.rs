@@ -1,15 +1,17 @@
 //! VOS — an AI-native operating system. See VISION.md.
 //!
 //! Phase 1, step 0: bring up the framebuffer the bootloader handed us and play
-//! the Gotham boot sequence. There is no scheduler, no filesystem and no AI
-//! yet — when the sequence finishes the machine idles on the welcome frame.
+//! the boot sequence. There is no scheduler, no filesystem and no AI yet — when
+//! the sequence finishes the machine idles on the welcome frame.
 
 #![no_std]
 #![no_main]
 
 mod art;
 mod canvas;
+mod emblem;
 mod font;
+mod glyphs;
 mod limine;
 mod mathx;
 mod raster;
@@ -17,31 +19,30 @@ mod theme;
 mod time;
 
 use canvas::{Canvas, View};
+use font::Face;
 use mathx::{pulse, smoothstep};
-use theme::Rgb;
 
-/// Layout constants, all as fractions of the composition.
+/// Layout, as fractions of the composition.
 mod layout {
-    pub const EMBLEM_W: f32 = 0.44; // of width
-    pub const EMBLEM_CY: f32 = 0.325; // of height
-    pub const WORD_TOP: f32 = 0.545;
-    pub const WORD_H: f32 = 0.105;
-    pub const SUBTITLE_Y: f32 = 0.688;
-    pub const LOG_TOP: f32 = 0.728;
-    pub const LOG_STEP: f32 = 0.0285;
-    pub const BAR_Y: f32 = 0.884;
+    pub const EMBLEM_W: f32 = 0.46; // of width
+    pub const EMBLEM_CY: f32 = 0.300; // of height
+    pub const WORD_Y: f32 = 0.500;
+    pub const WORD_CAP: f32 = 0.098;
+    pub const SUB_Y: f32 = 0.640;
+    pub const LOG_Y: f32 = 0.715;
+    pub const LOG_STEP: f32 = 0.038;
+    pub const RULE_Y: f32 = 0.906;
+    pub const COLUMN: f32 = 0.30; // half-width of the instrument column
 }
 
-/// The boot log: text, and the time each line starts typing.
-const LOG: [(&str, f32); 5] = [
-    ("GOTHAM CORE .............. ONLINE", 6.40),
-    ("MEMORY MAP ............... MAPPED", 7.05),
-    ("CAPABILITY MANAGER ....... READY", 7.70),
-    ("CONTEXT ENGINE ........... STANDBY", 8.35),
-    ("INTENT INTERFACE ......... ARMED", 9.00),
+/// The boot log: label, status, and when the line arrives.
+const LOG: [(&str, &str, f32); 5] = [
+    ("SYSTEM CORE", "ONLINE", 5.60),
+    ("MEMORY MAP", "MAPPED", 6.15),
+    ("CAPABILITY MANAGER", "READY", 6.70),
+    ("CONTEXT ENGINE", "STANDBY", 7.25),
+    ("INTENT INTERFACE", "ARMED", 7.80),
 ];
-
-const TYPE_RATE: f32 = 0.018; // seconds per character
 
 #[no_mangle]
 pub extern "C" fn kmain() -> ! {
@@ -70,285 +71,169 @@ pub extern "C" fn kmain() -> ! {
     };
 
     // --- bake everything that never changes ---------------------------------
-    let emblem_w = (c.w as f32 * layout::EMBLEM_W) as usize & !1;
-    let emblem = art::bake_emblem(emblem_w);
+    let emblem = art::bake_emblem((c.w as f32 * layout::EMBLEM_W) as usize & !1);
     let ecx = c.w as f32 * 0.5;
     let ecy = c.h as f32 * layout::EMBLEM_CY;
 
-    let lh = (c.h as f32 * layout::WORD_H) as usize;
-    let lw = (lh as f32 * 0.76) as usize;
-    let word = art::bake_wordmark(lw, lh);
-    let gap = (lw as f32 * 0.34) as i32;
-    let word_total = 3 * lw as i32 + 2 * gap;
-    let word_x0 = (c.w as i32 - word_total) / 2;
-    let word_y = (c.h as f32 * layout::WORD_TOP) as i32;
+    // Three optical sizes of one face. The display cut is set much heavier so
+    // the wordmark holds its own against the emblem.
+    let word_cap = (c.h as f32 * layout::WORD_CAP) as usize;
+    let display = Face::bake(word_cap, word_cap as f32 * 0.165);
+    let sub = Face::bake((c.h / 40).max(9), (c.h as f32 / 40.0).max(9.0) * 0.11);
+    let small = Face::bake((c.h / 52).max(8), (c.h as f32 / 52.0).max(8.0) * 0.115);
 
     art::bake_background(&c);
     art::bake_glow(&c, ecx, ecy);
 
-    // --- the sequence -------------------------------------------------------
+    let scene = Scene {
+        emblem,
+        ecx,
+        ecy,
+        display,
+        sub,
+        small,
+    };
+
     let t0 = time::now();
     loop {
-        let t = time::now() - t0;
-        render(&c, t, &emblem, ecx, ecy, &word, word_x0, word_y, lw, gap, lh);
+        render(&c, time::now() - t0, &scene);
         c.present(fb, &view);
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render(
-    c: &Canvas,
-    t: f32,
-    emblem: &raster::Mask,
+struct Scene {
+    emblem: raster::Mask,
     ecx: f32,
     ecy: f32,
-    word: &art::Wordmark,
-    word_x0: i32,
-    word_y: i32,
-    lw: usize,
-    gap: i32,
-    lh: usize,
-) {
-    // Everything below the emblem — sky, city, searchlight — is one pass.
-    let bg_in = smoothstep(0.55, 2.10, t);
+    display: Face,
+    sub: Face,
+    small: Face,
+}
 
-    // The searchlight igniting: a couple of stutters before it holds.
-    let mut beam = smoothstep(1.90, 3.30, t) * 0.9;
-    beam *= 1.0 - 0.55 * pulse(2.18, 2.30, t);
-    beam *= 1.0 - 0.40 * pulse(2.62, 2.72, t);
-    // Slow breathing once the sequence has settled.
-    if t > 10.5 {
-        let phase = ((t - 10.5) * 0.55) % 2.0;
+fn render(c: &Canvas, t: f32, s: &Scene) {
+    // Ground and light, in one pass.
+    let mut beam = smoothstep(0.60, 2.60, t) * 0.88;
+    beam *= 1.0 - 0.50 * pulse(1.05, 1.16, t);
+    beam *= 1.0 - 0.34 * pulse(1.44, 1.54, t);
+    if t > 9.6 {
+        // Settle into a slow breath once the sequence is done.
+        let phase = ((t - 9.6) * 0.5) % 2.0;
         let b = if phase < 1.0 { phase } else { 2.0 - phase };
-        beam *= 0.90 + 0.10 * b;
+        beam *= 0.93 + 0.07 * b;
     }
-    art::compose_base(c, beam, bg_in);
-
-    // Corner brackets — the frame around the whole composition.
-    brackets(c, smoothstep(0.9, 1.9, t));
-
-    // Distant lightning over the rooftops.
-    let flash = pulse(1.02, 1.14, t) * 0.55 + pulse(1.26, 1.33, t) * 0.30 + pulse(2.00, 2.16, t) * 0.7;
-    if flash > 0.0 {
-        c.flash(theme::mix(theme::BEAM, theme::SIGNAL, 0.6), flash * 0.5);
-    }
-
-    // A soft scrim under the instrument block. The searchlight is bright
-    // enough here to swallow small text, so the panel darkens back toward the
-    // night before anything is written on it.
-    scrim(
-        c,
-        (c.h as f32 * (layout::SUBTITLE_Y - 0.028)) as i32,
-        (c.h as f32 * (layout::BAR_Y + 0.075)) as i32,
-        smoothstep(5.15, 6.10, t) * 0.66,
-    );
+    art::compose_base(c, beam, smoothstep(0.30, 1.60, t));
 
     // --- emblem -------------------------------------------------------------
-    let ex = (ecx - emblem.w as f32 * 0.5) as i32;
-    let ey = (ecy - emblem.h as f32 * 0.5) as i32;
-    let e_in = smoothstep(2.40, 4.00, t);
+    let ex = (s.ecx - s.emblem.w as f32 * 0.5) as i32;
+    let ey = (s.ecy - s.emblem.h as f32 * 0.5) as i32;
+    let e_in = smoothstep(1.30, 3.00, t);
     if e_in > 0.0 {
-        // Reveal wipes outward from the centre line as it fades in.
-        let reach = smoothstep(2.40, 4.10, t);
-        let sweep = smoothstep(4.05, 5.10, t); // highlight band position
-        // ...and must fade out, or the band parks on the right wing forever.
-        let sweep_amt = 1.0 - smoothstep(4.85, 5.35, t);
+        // The reveal opens outward from the centre line.
+        let reach = smoothstep(1.30, 3.20, t);
+        let sweep = smoothstep(3.05, 4.20, t);
+        let sweep_amt = 1.0 - smoothstep(3.95, 4.45, t);
 
-        // Cold rim of light escaping around the top edge, drawn behind.
-        let rim = smoothstep(2.6, 4.4, t) * (0.55 + 0.45 * pulse(10.2, 12.0, t));
-        c.mask(emblem, ex, ey - 3, theme::BEAM, rim * e_in * 0.55);
-
-        // The emblem itself is a silhouette: it sits *in front of* the signal,
-        // so it stays near-black except where the sweep catches an edge.
-        c.mask_shaded(emblem, ex, ey, e_in, |u, _v| {
+        c.mask_shaded(&s.emblem, ex, ey, e_in, |u, _v| {
             let from_centre = mathx::fabs(u - 0.5) * 2.0;
             if from_centre > reach {
                 return theme::VOID;
             }
-            let band = 1.0 - (mathx::fabs(u - sweep) * 4.2).min(1.0);
-            let base = theme::mix(theme::VOID, theme::STEEL, 0.30 - 0.12 * from_centre);
-            theme::mix(base, theme::SIGNAL, band * band * 0.85 * sweep_amt)
+            // A silhouette in front of the light: near-black, except where the
+            // sweep catches an edge on its way past.
+            let band = 1.0 - (mathx::fabs(u - sweep) * 4.5).min(1.0);
+            let base = theme::mix(theme::VOID, theme::STEEL, 0.16);
+            theme::mix(base, theme::SIGNAL, band * band * 0.80 * sweep_amt)
         });
     }
 
     // --- wordmark -----------------------------------------------------------
-    for (i, m) in word.letters.iter().enumerate() {
-        let start = 4.60 + i as f32 * 0.28;
-        let a = smoothstep(start, start + 0.55, t);
-        if a <= 0.0 {
-            continue;
-        }
-        let x = word_x0 + i as i32 * (lw as i32 + gap);
-        // Each letter drops the last few pixels into place.
-        let rise = (1.0 - smoothstep(start, start + 0.55, t)) * (lh as f32 * 0.22);
-        let y = word_y + rise as i32;
-        let bloom = pulse(start, start + 0.7, t);
-        c.mask(m, x, y, theme::mix(theme::SIGNAL, theme::ICE, 0.15 * (1.0 - bloom)), a);
-        if bloom > 0.0 {
-            c.mask(m, x, y, theme::BEAM, bloom * 0.5);
-        }
-    }
-
-    // --- subtitle -----------------------------------------------------------
-    let sub = smoothstep(5.60, 6.50, t);
-    if sub > 0.0 {
-        // Tracking tightens as it resolves.
-        let track = (10.0 - 6.0 * sub) as usize;
-        let scale = (c.h / 320).max(2);
-        font::draw_centered(
-            c,
-            "AI-NATIVE OPERATING SYSTEM",
-            (c.w / 2) as i32,
-            (c.h as f32 * layout::SUBTITLE_Y) as i32,
-            scale,
-            track,
-            theme::mix(theme::ICE, theme::SIGNAL, 0.35),
-            sub * 0.95,
-        );
-    }
-
-    // --- boot log -----------------------------------------------------------
-    let log_scale = (c.h / 400).max(1);
-    let log_x = (c.w / 2) as i32 - font::width(LOG[3].0, log_scale, 2) as i32 / 2;
-    for (i, (line, start)) in LOG.iter().enumerate() {
-        if t < *start {
-            continue;
-        }
-        let shown = (((t - start) / TYPE_RATE) as usize).min(line.len());
-        let y = (c.h as f32 * (layout::LOG_TOP + i as f32 * layout::LOG_STEP)) as i32;
-        let text = &line[..shown];
-        // Completed lines cool down from bright to fog.
-        let done = shown == line.len();
-        let col = if done {
-            theme::mix(theme::SIGNAL, theme::FOG, smoothstep(*start + 0.6, *start + 1.4, t))
-        } else {
-            theme::ICE
-        };
-        font::draw(c, text, log_x, y, log_scale, 2, col, 0.95);
-        if !done {
-            // Blinking cursor at the typing head.
-            font::draw(
-                c,
-                "_",
-                log_x + font::width(text, log_scale, 2) as i32 + 2,
-                y,
-                log_scale,
-                2,
-                theme::SIGNAL,
-                1.0,
-            );
-        }
-    }
-
-    // --- progress bar -------------------------------------------------------
-    let p = smoothstep(6.30, 9.90, t);
-    if p > 0.0 {
-        bar(c, p, (c.h as f32 * layout::BAR_Y) as i32);
-    }
-
-    // --- welcome ------------------------------------------------------------
-    let w_in = smoothstep(10.10, 11.00, t);
+    let w_in = smoothstep(3.40, 4.30, t);
     if w_in > 0.0 {
-        let scale = (c.h / 320).max(2);
-        font::draw_centered(
+        let track = (s.display.cap as f32 * 0.16) as i32;
+        s.display.draw_centered(
             c,
-            "SPEAK YOUR INTENT",
+            "VOS",
             (c.w / 2) as i32,
-            (c.h as f32 * (layout::BAR_Y + 0.042)) as i32,
-            scale,
-            5,
-            theme::mix(theme::ICE, theme::SIGNAL, pulse(10.1, 12.5, t)),
+            (c.h as f32 * layout::WORD_Y) as i32,
+            track,
+            theme::SIGNAL,
             w_in,
         );
     }
 
-    // Persistent build stamp, bottom left.
-    let s = (c.h / 400).max(1);
-    font::draw(
-        c,
-        "VOS 0.1.0",
-        (c.w as f32 * 0.035) as i32,
-        (c.h as f32 * 0.955) as i32,
-        s,
-        2,
-        theme::mix(theme::STEEL, theme::FOG, 0.5),
-        smoothstep(1.2, 2.2, t),
-    );
-    let stamp = "PHASE 1 / BOOT";
-    font::draw(
-        c,
-        stamp,
-        c.w as i32 - (c.w as f32 * 0.035) as i32 - font::width(stamp, s, 2) as i32,
-        (c.h as f32 * 0.955) as i32,
-        s,
-        2,
-        theme::mix(theme::STEEL, theme::FOG, 0.5),
-        smoothstep(1.2, 2.2, t),
-    );
-}
+    // --- subtitle -----------------------------------------------------------
+    let s_in = smoothstep(4.20, 5.10, t);
+    if s_in > 0.0 {
+        // Tracking closes as it resolves.
+        let track = (s.sub.cap as f32 * (0.62 - 0.34 * s_in)) as i32;
+        s.sub.draw_centered(
+            c,
+            "AI-NATIVE OPERATING SYSTEM",
+            (c.w / 2) as i32,
+            (c.h as f32 * layout::SUB_Y) as i32,
+            track,
+            theme::FOG,
+            s_in * 0.95,
+        );
+    }
 
-/// A vertical dark gradient band, fading in at both edges so it never shows a
-/// hard seam against the sky.
-fn scrim(c: &Canvas, y0: i32, y1: i32, a: f32) {
-    if a <= 0.0 {
-        return;
-    }
-    let h = (y1 - y0).max(1) as f32;
-    let feather = h * 0.28;
-    for y in y0..y1 {
-        // Smoothstep, not a linear ramp: a linear feather leaves a visible
-        // kink in the sky where it saturates.
-        let d = (y - y0) as f32;
-        let e = (d / feather).min(((y1 - y) as f32) / feather).clamp(0.0, 1.0);
-        let edge = e * e * (3.0 - 2.0 * e);
-        c.rect(0, y, c.w as i32, 1, theme::VOID, a * edge);
-    }
-}
+    // --- instrument column --------------------------------------------------
+    let col = (c.w as f32 * layout::COLUMN) as i32;
+    let left = (c.w / 2) as i32 - col;
+    let right = (c.w / 2) as i32 + col;
 
-/// Thin art-deco corner brackets framing the composition.
-fn brackets(c: &Canvas, a: f32) {
-    if a <= 0.0 {
-        return;
-    }
-    let m = (c.w as f32 * 0.028) as i32; // margin
-    let l = (c.w as f32 * 0.045) as i32; // arm length
-    let col: Rgb = theme::STEEL;
-    let (w, h) = (c.w as i32, c.h as i32);
-    for &(cx, cy, sx, sy) in &[
-        (m, m, 1i32, 1i32),
-        (w - m, m, -1, 1),
-        (m, h - m, 1, -1),
-        (w - m, h - m, -1, -1),
-    ] {
-        for i in 0..l {
-            let fade = 1.0 - i as f32 / l as f32;
-            c.blend(cx + sx * i, cy, col, a * fade);
-            c.blend(cx, cy + sy * i, col, a * fade);
+    for (i, (label, status, start)) in LOG.iter().enumerate() {
+        let a = smoothstep(*start, *start + 0.45, t);
+        if a <= 0.0 {
+            continue;
         }
+        let y = (c.h as f32 * (layout::LOG_Y + i as f32 * layout::LOG_STEP)) as i32;
+        s.small.draw(c, label, left, y, 1, theme::FOG, a * 0.95);
+        // The status cools from bright to settled over the half-second after
+        // it lands, so the eye is drawn to whichever line just changed.
+        let heat = 1.0 - smoothstep(*start + 0.15, *start + 0.90, t);
+        s.small.draw_right(
+            c,
+            status,
+            right,
+            y,
+            1,
+            theme::mix(theme::ICE, theme::SIGNAL, heat),
+            a,
+        );
     }
-}
 
-/// The progress bar: hairline frame, filling body, bright head.
-fn bar(c: &Canvas, p: f32, y: i32) {
-    let w = (c.w as f32 * 0.34) as i32;
-    let x = (c.w as i32 - w) / 2;
-    let h = ((c.h / 260).max(2)) as i32;
+    // A hairline that fills as the sequence completes, rather than a bar.
+    let p = smoothstep(5.40, 8.60, t);
+    if p > 0.0 {
+        let y = (c.h as f32 * layout::RULE_Y) as i32;
+        c.rect(left, y, (right - left) as i32, 1, theme::STEEL, 0.55);
+        c.rect(left, y, ((right - left) as f32 * p) as i32, 1, theme::ICE, 0.95);
+    }
 
-    // Rail
-    c.rect(x, y, w, h, theme::STEEL, 0.35);
-    // Fill, warming from steel to ice along its length
-    let fw = (w as f32 * p) as i32;
-    for i in 0..fw {
-        let u = i as f32 / w as f32;
-        c.rect(x + i, y, 1, h, theme::mix(theme::EMBER, theme::ICE, u), 0.95);
+    // --- welcome ------------------------------------------------------------
+    let hello = smoothstep(8.70, 9.60, t);
+    if hello > 0.0 {
+        s.sub.draw_centered(
+            c,
+            "SPEAK YOUR INTENT",
+            (c.w / 2) as i32,
+            (c.h as f32 * (layout::RULE_Y + 0.024)) as i32,
+            (s.sub.cap as f32 * 0.30) as i32,
+            theme::ICE,
+            hello,
+        );
     }
-    // Leading head
-    if p < 1.0 && fw > 0 {
-        c.rect(x + fw - 1, y - 1, 2, h + 2, theme::SIGNAL, 0.9);
+
+    // Build stamps, held quiet in the corners.
+    let stamp = smoothstep(1.00, 2.00, t) * 0.75;
+    if stamp > 0.0 {
+        let m = (c.w as f32 * 0.035) as i32;
+        let y = (c.h as f32 * 0.955) as i32;
+        s.small.draw(c, "VOS 0.1.0", m, y, 1, theme::STEEL, stamp);
+        s.small
+            .draw_right(c, "PHASE 1 / BOOT", c.w as i32 - m, y, 1, theme::STEEL, stamp);
     }
-    // End ticks
-    c.rect(x - 3, y - 2, 1, h + 4, theme::STEEL, 0.7);
-    c.rect(x + w + 2, y - 2, 1, h + 4, theme::STEEL, 0.7);
 }
 
 fn halt() -> ! {

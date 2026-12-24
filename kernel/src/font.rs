@@ -1,130 +1,118 @@
-//! A hand-authored 5x7 uppercase stencil face.
+//! The VOS system face.
 //!
-//! Deliberately monospaced and angular — it reads as instrumentation, which is
-//! what the boot sequence is. Rendered with integer scaling plus wide letter
-//! spacing to get the art-deco feel without needing outlines.
+//! Outlines live in `glyphs`; this module turns them into something drawable.
+//! A `Face` is one optical size: it bakes every character once at a given cap
+//! height and pen weight, then setting text is just blitting coverage masks.
+//!
+//! The face is monospaced. That is a design decision rather than a shortcut —
+//! the boot screen is an instrument readout, columns of it want to line up, and
+//! a geometric monospace is what the subject calls for.
 
 use crate::canvas::Canvas;
+use crate::glyphs::{strokes, CHARSET};
+use crate::raster::{self, Mask, Point};
 use crate::theme::Rgb;
 
-pub const GW: usize = 5;
-pub const GH: usize = 7;
+/// Advance width as a fraction of cap height.
+const ADVANCE: f32 = 0.72;
+/// Glyph outlines are drawn within this width, in cap-height units.
+const INK_W: f32 = 0.60;
 
-/// Rows are 5 bits, MSB (bit 4) leftmost.
-const fn g(rows: [u8; GH]) -> [u8; GH] {
-    rows
+pub struct Face {
+    masks: [Mask; 64],
+    /// Distance from one character's origin to the next, in pixels.
+    pub advance: usize,
+    pub cap: usize,
+    /// Left edge of the ink relative to the character origin.
+    bearing: i32,
 }
 
-#[rustfmt::skip]
-fn glyph(ch: u8) -> [u8; GH] {
-    match ch {
-        b'A' => g([0b01110,0b10001,0b10001,0b11111,0b10001,0b10001,0b10001]),
-        b'B' => g([0b11110,0b10001,0b10001,0b11110,0b10001,0b10001,0b11110]),
-        b'C' => g([0b01110,0b10001,0b10000,0b10000,0b10000,0b10001,0b01110]),
-        b'D' => g([0b11110,0b10001,0b10001,0b10001,0b10001,0b10001,0b11110]),
-        b'E' => g([0b11111,0b10000,0b10000,0b11110,0b10000,0b10000,0b11111]),
-        b'F' => g([0b11111,0b10000,0b10000,0b11110,0b10000,0b10000,0b10000]),
-        b'G' => g([0b01110,0b10001,0b10000,0b10111,0b10001,0b10001,0b01111]),
-        b'H' => g([0b10001,0b10001,0b10001,0b11111,0b10001,0b10001,0b10001]),
-        b'I' => g([0b11111,0b00100,0b00100,0b00100,0b00100,0b00100,0b11111]),
-        b'J' => g([0b00111,0b00010,0b00010,0b00010,0b00010,0b10010,0b01100]),
-        b'K' => g([0b10001,0b10010,0b10100,0b11000,0b10100,0b10010,0b10001]),
-        b'L' => g([0b10000,0b10000,0b10000,0b10000,0b10000,0b10000,0b11111]),
-        b'M' => g([0b10001,0b11011,0b10101,0b10101,0b10001,0b10001,0b10001]),
-        b'N' => g([0b10001,0b11001,0b10101,0b10011,0b10001,0b10001,0b10001]),
-        b'O' => g([0b01110,0b10001,0b10001,0b10001,0b10001,0b10001,0b01110]),
-        b'P' => g([0b11110,0b10001,0b10001,0b11110,0b10000,0b10000,0b10000]),
-        b'Q' => g([0b01110,0b10001,0b10001,0b10001,0b10101,0b10010,0b01101]),
-        b'R' => g([0b11110,0b10001,0b10001,0b11110,0b10100,0b10010,0b10001]),
-        b'S' => g([0b01111,0b10000,0b10000,0b01110,0b00001,0b00001,0b11110]),
-        b'T' => g([0b11111,0b00100,0b00100,0b00100,0b00100,0b00100,0b00100]),
-        b'U' => g([0b10001,0b10001,0b10001,0b10001,0b10001,0b10001,0b01110]),
-        b'V' => g([0b10001,0b10001,0b10001,0b10001,0b10001,0b01010,0b00100]),
-        b'W' => g([0b10001,0b10001,0b10001,0b10101,0b10101,0b11011,0b10001]),
-        b'X' => g([0b10001,0b10001,0b01010,0b00100,0b01010,0b10001,0b10001]),
-        b'Y' => g([0b10001,0b10001,0b01010,0b00100,0b00100,0b00100,0b00100]),
-        b'Z' => g([0b11111,0b00001,0b00010,0b00100,0b01000,0b10000,0b11111]),
-        b'0' => g([0b01110,0b10001,0b10011,0b10101,0b11001,0b10001,0b01110]),
-        b'1' => g([0b00100,0b01100,0b00100,0b00100,0b00100,0b00100,0b01110]),
-        b'2' => g([0b01110,0b10001,0b00001,0b00110,0b01000,0b10000,0b11111]),
-        b'3' => g([0b11111,0b00010,0b00100,0b00110,0b00001,0b10001,0b01110]),
-        b'4' => g([0b00010,0b00110,0b01010,0b10010,0b11111,0b00010,0b00010]),
-        b'5' => g([0b11111,0b10000,0b11110,0b00001,0b00001,0b10001,0b01110]),
-        b'6' => g([0b00110,0b01000,0b10000,0b11110,0b10001,0b10001,0b01110]),
-        b'7' => g([0b11111,0b00001,0b00010,0b00100,0b01000,0b01000,0b01000]),
-        b'8' => g([0b01110,0b10001,0b10001,0b01110,0b10001,0b10001,0b01110]),
-        b'9' => g([0b01110,0b10001,0b10001,0b01111,0b00001,0b00010,0b01100]),
-        b'.' => g([0b00000,0b00000,0b00000,0b00000,0b00000,0b01100,0b01100]),
-        b',' => g([0b00000,0b00000,0b00000,0b00000,0b01100,0b01100,0b01000]),
-        b':' => g([0b00000,0b01100,0b01100,0b00000,0b01100,0b01100,0b00000]),
-        b'-' => g([0b00000,0b00000,0b00000,0b11111,0b00000,0b00000,0b00000]),
-        b'_' => g([0b00000,0b00000,0b00000,0b00000,0b00000,0b00000,0b11111]),
-        b'/' => g([0b00001,0b00010,0b00010,0b00100,0b01000,0b01000,0b10000]),
-        b'[' => g([0b01110,0b01000,0b01000,0b01000,0b01000,0b01000,0b01110]),
-        b']' => g([0b01110,0b00010,0b00010,0b00010,0b00010,0b00010,0b01110]),
-        b'(' => g([0b00010,0b00100,0b01000,0b01000,0b01000,0b00100,0b00010]),
-        b')' => g([0b01000,0b00100,0b00010,0b00010,0b00010,0b00100,0b01000]),
-        b'!' => g([0b00100,0b00100,0b00100,0b00100,0b00100,0b00000,0b00100]),
-        b'?' => g([0b01110,0b10001,0b00001,0b00010,0b00100,0b00000,0b00100]),
-        b'>' => g([0b10000,0b01000,0b00100,0b00010,0b00100,0b01000,0b10000]),
-        b'<' => g([0b00001,0b00010,0b00100,0b01000,0b00100,0b00010,0b00001]),
-        b'+' => g([0b00000,0b00100,0b00100,0b11111,0b00100,0b00100,0b00000]),
-        b'=' => g([0b00000,0b00000,0b11111,0b00000,0b11111,0b00000,0b00000]),
-        b'*' => g([0b00000,0b10101,0b01110,0b11111,0b01110,0b10101,0b00000]),
-        b'#' => g([0b01010,0b01010,0b11111,0b01010,0b11111,0b01010,0b01010]),
-        b'%' => g([0b11001,0b11010,0b00010,0b00100,0b01000,0b01011,0b10011]),
-        b'\'' => g([0b00100,0b00100,0b01000,0b00000,0b00000,0b00000,0b00000]),
-        _ => g([0; GH]), // space and anything unmapped
+impl Face {
+    /// Bake every character at `cap` pixels tall with a pen `weight` pixels
+    /// wide. Costs a few milliseconds once; free thereafter.
+    pub fn bake(cap: usize, weight: f32) -> Face {
+        let capf = cap as f32;
+        let pad = weight * 0.5 + 1.0;
+        let bw = (INK_W * capf + weight + 2.0) as usize;
+        let bh = (capf + weight + 2.0) as usize;
+
+        let mut masks = [Mask::EMPTY; 64];
+        let mut scaled = [(0.0f32, 0.0f32); 256];
+        let mut refs: [&[Point]; 8] = [&[]; 8];
+
+        for (i, ch) in CHARSET.iter().enumerate() {
+            if i >= masks.len() {
+                break;
+            }
+            let polys = strokes(*ch);
+            if polys.is_empty() {
+                continue;
+            }
+
+            let mut used = 0usize;
+            let mut n = 0usize;
+            for p in polys.iter().take(refs.len()) {
+                let start = used;
+                for pt in p.iter() {
+                    if used >= scaled.len() {
+                        break;
+                    }
+                    scaled[used] = (pad + pt.0 * capf, pad + pt.1 * capf);
+                    used += 1;
+                }
+                // Safety: `scaled` outlives the bake call below and the slices
+                // it hands out are disjoint.
+                refs[n] = unsafe {
+                    core::slice::from_raw_parts(scaled.as_ptr().add(start), used - start)
+                };
+                n += 1;
+            }
+
+            masks[i] = raster::bake_strokes(&refs[..n], weight, bw, bh);
+        }
+
+        Face {
+            masks,
+            advance: (ADVANCE * capf) as usize,
+            cap,
+            bearing: -(pad as i32),
+        }
     }
-}
 
-/// Advance per character, in pixels, for a given scale and tracking.
-pub fn advance(scale: usize, track: usize) -> usize {
-    GW * scale + track
-}
-
-pub fn width(text: &str, scale: usize, track: usize) -> usize {
-    if text.is_empty() {
-        0
-    } else {
-        text.len() * advance(scale, track) - track
+    fn index(ch: u8) -> Option<usize> {
+        let c = ch.to_ascii_uppercase();
+        CHARSET.iter().position(|&g| g == c)
     }
-}
 
-/// Draw `text` with its left edge at `x`, top edge at `y`.
-pub fn draw(c: &Canvas, text: &str, x: i32, y: i32, scale: usize, track: usize, col: Rgb, a: f32) {
-    let mut pen = x;
-    for ch in text.bytes() {
-        let rows = glyph(ch.to_ascii_uppercase());
-        for (ry, row) in rows.iter().enumerate() {
-            for rx in 0..GW {
-                if row & (1 << (GW - 1 - rx)) != 0 {
-                    c.rect(
-                        pen + (rx * scale) as i32,
-                        y + (ry * scale) as i32,
-                        scale as i32,
-                        scale as i32,
-                        col,
-                        a,
-                    );
+    /// Width of `text` when set with `track` extra pixels between characters.
+    pub fn width(&self, text: &str, track: i32) -> i32 {
+        if text.is_empty() {
+            return 0;
+        }
+        text.len() as i32 * (self.advance as i32 + track) - track
+    }
+
+    /// Set `text` with its origin at (`x`, `y`); `y` is the cap line.
+    pub fn draw(&self, c: &Canvas, text: &str, x: i32, y: i32, track: i32, col: Rgb, a: f32) {
+        let mut pen = x;
+        for ch in text.bytes() {
+            if let Some(i) = Self::index(ch) {
+                let m = self.masks[i];
+                if m.w != 0 {
+                    c.mask(&m, pen + self.bearing, y + self.bearing, col, a);
                 }
             }
+            pen += self.advance as i32 + track;
         }
-        pen += advance(scale, track) as i32;
     }
-}
 
-/// Draw centred on `cx`.
-pub fn draw_centered(
-    c: &Canvas,
-    text: &str,
-    cx: i32,
-    y: i32,
-    scale: usize,
-    track: usize,
-    col: Rgb,
-    a: f32,
-) {
-    let w = width(text, scale, track) as i32;
-    draw(c, text, cx - w / 2, y, scale, track, col, a);
+    /// Set `text` centred on `cx`.
+    pub fn draw_centered(&self, c: &Canvas, text: &str, cx: i32, y: i32, track: i32, col: Rgb, a: f32) {
+        self.draw(c, text, cx - self.width(text, track) / 2, y, track, col, a);
+    }
+
+    /// Set `text` with its right edge at `x`.
+    pub fn draw_right(&self, c: &Canvas, text: &str, x: i32, y: i32, track: i32, col: Rgb, a: f32) {
+        self.draw(c, text, x - self.width(text, track), y, track, col, a);
+    }
 }
