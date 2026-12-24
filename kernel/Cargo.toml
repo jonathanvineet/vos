@@ -7,6 +7,7 @@ description = "VOS kernel — Phase 1 boot splash"
 [features]
 # Deliberate faults, used only by the boot tests.
 input-log = []            # print input events to the serial log
+user-suite = []           # run the user mode test suite at boot
 fault = []
 fault-page = ["fault"]    # read an unmapped address
 fault-double = ["fault"]  # fault with an unusable stack
@@ -14,6 +15,7 @@ fault-stack = ["fault"]   # overflow the kernel stack
 fault-write = ["fault"]   # write to kernel code
 
 [dependencies]
+vos-abi = { path = "../abi" }
 
 [[bin]]
 name = "vos"

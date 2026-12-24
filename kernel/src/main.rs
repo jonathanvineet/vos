@@ -11,6 +11,7 @@ extern crate alloc;
 
 mod art;
 mod canvas;
+mod elf;
 mod emblem;
 mod font;
 mod gdt;
@@ -20,11 +21,14 @@ mod io;
 mod limine;
 mod mathx;
 mod mem;
+mod object;
 mod pic;
+mod process;
 mod raster;
 mod sched;
 mod serial;
 mod sync;
+mod syscall;
 mod theme;
 mod time;
 mod trap;
@@ -51,7 +55,7 @@ mod layout {
 const LOG: [(&str, f32); 5] = [
     ("SYSTEM CORE", 5.60),
     ("MEMORY MAP", 6.15),
-    ("CLOCK AND INPUT", 6.70),
+    ("CAPABILITY MANAGER", 6.70),
     ("CONTEXT ENGINE", 7.25),
     ("INTENT INTERFACE", 7.80),
 ];
@@ -116,7 +120,12 @@ pub extern "C" fn kmain() -> ! {
 extern "C" fn start() -> ! {
     let Boot { fb, core_ok } = unsafe { (*BOOT.0.get()).take() }.expect("no boot info");
     let fb = &fb;
-    unsafe { mem::reclaim_bootloader() };
+    process::install(limine::modules());
+    unsafe {
+        mem::reclaim_bootloader();
+        mem::paging::prepare_user_mode();
+        syscall::init();
+    }
 
     let mem_ok = match mem::self_test() {
         Ok(()) => true,
@@ -157,6 +166,9 @@ extern "C" fn start() -> ! {
     };
     log!("threads: self-test {}", if threads_ok { "passed" } else { "FAILED" });
 
+    let user_ok = check_user_mode();
+    log!("user: isolation test {}", if user_ok { "passed" } else { "FAILED" });
+
     canvas::clear_display(fb);
 
     // Use the display whole if it fits, otherwise centre a viewport in it.
@@ -192,9 +204,9 @@ extern "C" fn start() -> ! {
         sub,
         small,
         status: [
-            if core_ok && threads_ok { "ONLINE" } else { "FAULT" },
+            if core_ok && threads_ok && ticking && keyboard && mouse { "ONLINE" } else { "FAULT" },
             if mem_ok { "ONLINE" } else { "FAULT" },
-            if ticking && keyboard && mouse { "ONLINE" } else { "FAULT" },
+            if user_ok { "ONLINE" } else { "FAULT" },
             "OFFLINE",
             "OFFLINE",
         ],
@@ -220,6 +232,36 @@ extern "C" fn start() -> ! {
         if !settled && t >= SETTLED {
             settled = true;
             log!("boot: sequence complete");
+        }
+    }
+}
+
+/// Run the first program and see that it, and the isolation it checks, work.
+fn check_user_mode() -> bool {
+    let run = |name: &str| {
+        let handles = [object::Object::Console, object::Object::Spawner].map(object::Handle::new);
+        let p = process::spawn(name, b"", handles.into())?;
+        p.wait(time::micros() + 60_000_000)
+    };
+
+    #[cfg(feature = "user-suite")]
+    {
+        // Twice: whatever the second run uses beyond the first has leaked.
+        let first = run("suite");
+        let before = (mem::frame::stats().0, mem::heap::stats().0);
+        let second = run("suite");
+        let after = (mem::frame::stats().0, mem::heap::stats().0);
+        log!("suite: {:?} then {:?}", first, second);
+        log!("suite: free frames and heap bytes {:?} then {:?}", before, after);
+        let ok = first == Ok(0) && second == Ok(0) && before == after;
+        log!("suite: {}", if ok { "passed" } else { "FAILED" });
+    }
+
+    match run("init") {
+        Ok(0) => true,
+        other => {
+            log!("user: init ended with {:?}", other);
+            false
         }
     }
 }

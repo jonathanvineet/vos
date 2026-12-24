@@ -1,0 +1,10 @@
+[package]
+name = "vos-abi"
+version = "0.1.0"
+edition = "2021"
+description = "What the VOS kernel and its programs agree on"
+
+[lib]
+test = false
+doctest = false
+bench = false

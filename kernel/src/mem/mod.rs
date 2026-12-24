@@ -10,6 +10,7 @@
 pub mod frame;
 pub mod heap;
 pub mod paging;
+pub mod space;
 
 use crate::limine::{self, MEM_BOOTLOADER};
 use crate::sync::Lock;

@@ -11,6 +11,9 @@ use core::mem::size_of;
 
 pub const KERNEL_CODE: u16 = 0x08;
 pub const KERNEL_DATA: u16 = 0x10;
+/// With the user privilege level already in the low bits.
+pub const USER_DATA: u16 = 0x18 | 3;
+pub const USER_CODE: u16 = 0x20 | 3;
 const TSS_SEL: u16 = 0x28;
 
 /// Interrupt stack table slots, numbered from 1 as the IDT does.
@@ -109,4 +112,9 @@ pub unsafe fn init() {
         tss = in(reg) TSS_SEL as u32,
         tmp = out(reg) _,
     );
+}
+
+/// Where the CPU puts the stack when an interrupt arrives in user mode.
+pub fn set_kernel_stack(top: u64) {
+    unsafe { core::ptr::addr_of_mut!((*TSS.0.get()).rsp[0]).write_unaligned(top) };
 }

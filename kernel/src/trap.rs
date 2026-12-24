@@ -6,16 +6,19 @@
 
 use crate::canvas::Shared;
 use crate::gdt::{self, TablePtr};
-use crate::{input, log, pic, sched, time};
+use crate::{input, log, pic, process, sched, time};
 use core::arch::{asm, global_asm};
 use core::cell::UnsafeCell;
 use core::mem::size_of;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use vos_abi::STATUS_KILLED;
 
 const STUB_SIZE: u64 = 16;
 
 const BREAKPOINT: u64 = 3;
+const NMI: u64 = 2;
 const DOUBLE_FAULT: u64 = 8;
+const MACHINE_CHECK: u64 = 18;
 const PAGE_FAULT: u64 = 14;
 
 // The vector is emitted as raw bytes (`push imm32`) so every stub has the same
@@ -173,6 +176,14 @@ extern "C" fn trap_entry(f: &mut Frame) {
         BREAKPOINTS.fetch_add(1, Ordering::Relaxed);
         return;
     }
+    let from_user = f.cs & 3 == 3;
+    if from_user && f.vector < pic::FIRST_VECTOR && !matches!(f.vector, NMI | DOUBLE_FAULT | MACHINE_CHECK) {
+        let address = (f.vector == PAGE_FAULT).then(fault_address);
+        // This thread's kernel stack holds nothing but this frame, so from here
+        // on it is ordinary kernel code.
+        unsafe { asm!("sti", options(nomem, nostack)) };
+        process::fault(f.vector, name(f.vector), f.rip, address);
+    }
     if (pic::FIRST_VECTOR..pic::FIRST_VECTOR + 16).contains(&f.vector) {
         let irq = (f.vector - pic::FIRST_VECTOR) as u8;
         if pic::spurious(irq) {
@@ -188,6 +199,9 @@ extern "C" fn trap_entry(f: &mut Frame) {
             // May switch threads. This one resumes here when it next runs.
             sched::tick();
         }
+        if from_user && process::stopping() {
+            process::exit(STATUS_KILLED);
+        }
         return;
     }
     fatal(f)
@@ -201,13 +215,9 @@ fn fatal(f: &Frame) -> ! {
     log!("");
     log!("EXCEPTION {} ({}) error={:#x}", f.vector, name(f.vector), f.error);
     if f.vector == DOUBLE_FAULT {
-        let cr2: u64;
-        unsafe { asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack, preserves_flags)) };
-        log!("  last bad address {:#018x}, often a stack overflow", cr2);
+        log!("  last bad address {:#018x}, often a stack overflow", fault_address());
     }
     if f.vector == PAGE_FAULT {
-        let cr2: u64;
-        unsafe { asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack, preserves_flags)) };
         log!(
             "  {} {} at {:#018x}",
             if f.error & 1 != 0 { "protection violation," } else { "unmapped page," },
@@ -218,7 +228,7 @@ fn fatal(f: &Frame) -> ! {
             } else {
                 "read"
             },
-            cr2
+            fault_address()
         );
     }
     log!("  rip {:#018x} cs {:#x} rflags {:#x}", f.rip, f.cs, f.rflags);
@@ -230,6 +240,13 @@ fn fatal(f: &Frame) -> ! {
     log!("  r14 {:#018x} r15 {:#018x}", f.r14, f.r15);
     log!("SYSTEM HALTED");
     crate::halt()
+}
+
+/// The address behind the most recent page fault.
+fn fault_address() -> u64 {
+    let cr2: u64;
+    unsafe { asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack, preserves_flags)) };
+    cr2
 }
 
 fn name(vector: u64) -> &'static str {

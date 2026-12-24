@@ -4,7 +4,10 @@
 //! the structures directly. Layout must match the protocol
 //! exactly; see limine's PROTOCOL.md.
 
+use alloc::string::String;
+use alloc::vec::Vec;
 use core::cell::UnsafeCell;
+use core::ffi::{c_char, CStr};
 
 /// First two words of every request id.
 const COMMON_MAGIC: [u64; 2] = [0xc7b1_dd30_df4c_8b88, 0x0a82_e883_a194_f07b];
@@ -118,6 +121,40 @@ pub static KERNEL_ADDRESS: Request<KernelAddress> =
 #[link_section = ".requests"]
 static MEMORY_MAP: Request<MemoryMap> =
     Request::new(0x67cf_3d9d_378a_806f, 0xe304_acdf_c50c_3c62);
+
+#[used]
+#[link_section = ".requests"]
+static MODULES: Request<Modules> = Request::new(0x3e7e_2797_02be_32af, 0xca1c_4f3b_d128_0cee);
+
+#[repr(C)]
+struct File {
+    revision: u64,
+    address: *const u8,
+    size: u64,
+    path: *const c_char,
+}
+
+#[repr(C)]
+struct Modules {
+    revision: u64,
+    count: u64,
+    files: *const &'static File,
+}
+
+/// The files loaded alongside the kernel, by file name. Their contents are not
+/// in bootloader memory, so they stay valid for good.
+pub fn modules() -> Vec<(String, &'static [u8])> {
+    let Some(m) = MODULES.get() else { return Vec::new() };
+    let files = unsafe { core::slice::from_raw_parts(m.files, m.count as usize) };
+    files
+        .iter()
+        .map(|f| unsafe {
+            let path = CStr::from_ptr(f.path).to_str().unwrap_or("");
+            let name = path.rsplit('/').next().unwrap_or(path);
+            (String::from(name), core::slice::from_raw_parts(f.address, f.size as usize))
+        })
+        .collect()
+}
 
 /// A copy of the first framebuffer's description, if there is one.
 pub fn framebuffer() -> Option<Framebuffer> {

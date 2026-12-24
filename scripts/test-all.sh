@@ -44,6 +44,14 @@ fault fault-write  --expect 'EXCEPTION 14 (page fault)' --expect 'protection vio
 fault fault-double --expect 'EXCEPTION 8 (double fault)'
 fault fault-stack  --expect 'EXCEPTION 8 (double fault)' --expect 'last bad address 0xffffd000'
 
+if build user-suite; then
+    check user --timeout 200 --expect 'suite: passed' --expect 'isolation test passed'
+    # Again on a CPU with SMEP, SMAP and UMIP.
+    check user-max --cpu max --timeout 200 --expect 'suite: passed' --expect 'isolation test passed'
+else
+    echo "FAIL  user (build)"; failed=1
+fi
+
 if build input-log; then
     S='threads: self-test passed'
     check input --timeout 40 \
@@ -63,7 +71,8 @@ fi
 if build ""; then
     OK=(--expect 'exception test passed' --expect 'self-test passed'
         --expect 'keyboard ready, mouse ready' --expect 'tick test passed'
-        --expect 'threads: self-test passed' --expect 'boot: sequence complete')
+        --expect 'threads: self-test passed'
+        --expect 'user: isolation test passed' --expect 'boot: sequence complete')
     check bios "${OK[@]}" --shot build/boot.png
     check uefi --uefi "${OK[@]}" --shot build/boot-uefi.png
 else

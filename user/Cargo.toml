@@ -1,0 +1,15 @@
+[package]
+name = "vos-user"
+version = "0.1.0"
+edition = "2021"
+description = "VOS programs, and the library they share"
+autobins = true
+
+[lib]
+name = "vos"
+test = false
+doctest = false
+bench = false
+
+[dependencies]
+vos-abi = { path = "../abi" }

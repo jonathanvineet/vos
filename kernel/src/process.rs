@@ -1,0 +1,248 @@
+//! Processes: one address space, one handle table, one thread.
+
+use crate::mem::space::{Space, USER_END};
+use crate::mem::PAGE;
+use crate::object::{Handle, Table};
+use crate::sched::{self, Tid};
+use crate::sync::{Lock, Masked};
+use crate::{elf, gdt, log, time};
+use alloc::string::String;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::arch::naked_asm;
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use vos_abi::{Error, MAX_ARG, STATUS_FAULT, STATUS_KILLED};
+
+const MAX_PROCESSES: usize = 64;
+const STACK: u64 = 256 * 1024;
+/// Memory a program asks for is handed out upwards from here.
+const MAP_BASE: u64 = 0x10_0000_0000;
+
+pub struct Process {
+    pub id: u64,
+    pub name: String,
+    /// Gone once the process has ended.
+    space: Lock<Option<Space>>,
+    pub handles: Lock<Table>,
+    next_map: Lock<u64>,
+    entry: u64,
+    arg_len: u64,
+    handle_count: u64,
+    thread: Lock<Option<Tid>>,
+    stopping: AtomicBool,
+    end: Lock<End>,
+}
+
+struct End {
+    status: Option<u64>,
+    waiters: Vec<Tid>,
+}
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+static PROGRAMS: Lock<Vec<(String, &'static [u8])>> = Lock::new(Vec::new());
+
+/// Register the programs that came with the boot image.
+pub fn install(programs: Vec<(String, &'static [u8])>) {
+    *PROGRAMS.lock() = programs;
+}
+
+/// Start a program with copies of `handles`, numbered from 0.
+pub fn spawn(name: &str, arg: &[u8], handles: Vec<Handle>) -> Result<Arc<Process>, Error> {
+    if arg.len() > MAX_ARG {
+        return Err(Error::TooBig);
+    }
+    let file = PROGRAMS
+        .lock()
+        .iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, f)| *f)
+        .ok_or(Error::NotFound)?;
+    if LIVE.fetch_add(1, Ordering::Relaxed) >= MAX_PROCESSES {
+        LIVE.fetch_sub(1, Ordering::Relaxed);
+        return Err(Error::Limit);
+    }
+    let built = build(name, file, arg, handles);
+    if built.is_err() {
+        LIVE.fetch_sub(1, Ordering::Relaxed);
+    }
+    let (p, root) = built?;
+
+    // It must not run, or be stopped, before we know its thread.
+    let _masked = Masked::new();
+    let t = sched::spawn_user(sched::NORMAL, main, p.clone(), root);
+    *p.thread.lock() = Some(t);
+    Ok(p)
+}
+
+fn build(name: &str, file: &[u8], arg: &[u8], handles: Vec<Handle>) -> Result<(Arc<Process>, u64), Error> {
+    let mut space = Space::new()?;
+    let entry = elf::load(file, &mut space)?;
+    for page in (USER_END - STACK..USER_END).step_by(PAGE as usize) {
+        space.map(page, true, false)?;
+    }
+    space.write(USER_END - MAX_ARG as u64, arg)?;
+    let root = space.root();
+    let p = Process {
+        id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+        name: String::from(name),
+        space: Lock::new(Some(space)),
+        handle_count: handles.len() as u64,
+        handles: Lock::new(Table::new(handles)),
+        next_map: Lock::new(MAP_BASE),
+        entry,
+        arg_len: arg.len() as u64,
+        thread: Lock::new(None),
+        stopping: AtomicBool::new(false),
+        end: Lock::new(End { status: None, waiters: Vec::new() }),
+    };
+    Ok((Arc::new(p), root))
+}
+
+/// Kernel side of a new process's thread.
+extern "C" fn main(_: usize) {
+    let (entry, handles, arg_len) = {
+        let p = current();
+        (p.entry, p.handle_count, p.arg_len)
+    };
+    if stopping() {
+        exit(STATUS_KILLED);
+    }
+    let arg = USER_END - MAX_ARG as u64;
+    // As if `_start` had been called: 16-byte aligned, less a return address.
+    unsafe { enter_user(entry, arg - 8, handles, arg, arg_len) }
+}
+
+/// Drop to user mode with nothing of the kernel's left in the registers.
+#[unsafe(naked)]
+unsafe extern "C" fn enter_user(rip: u64, rsp: u64, handles: u64, arg: u64, len: u64) -> ! {
+    naked_asm!(
+        "cli",
+        "push {data}",
+        "push rsi",
+        "push 0x202", // interrupts on
+        "push {code}",
+        "push rdi",
+        "mov rdi, rdx",
+        "mov rsi, rcx",
+        "mov rdx, r8",
+        "xor eax, eax", "xor ebx, ebx", "xor ecx, ecx", "xor ebp, ebp",
+        "xor r8d, r8d", "xor r9d, r9d", "xor r10d, r10d", "xor r11d, r11d",
+        "xor r12d, r12d", "xor r13d, r13d", "xor r14d, r14d", "xor r15d, r15d",
+        "iretq",
+        data = const gdt::USER_DATA,
+        code = const gdt::USER_CODE,
+    )
+}
+
+/// The process whose thread is running. Only for code that serves one.
+pub fn current() -> Arc<Process> {
+    sched::process().expect("not in a process")
+}
+
+/// True if the running thread belongs to a process that has been told to stop.
+/// Anything that waits on behalf of a process must check this.
+pub fn stopping() -> bool {
+    sched::process().is_some_and(|p| p.stopping.load(Ordering::Relaxed))
+}
+
+/// End the current process.
+pub fn exit(status: u64) -> ! {
+    {
+        let p = current();
+        // Closing handles can wake others, so not while holding the lock.
+        let handles = p.handles.lock().take_all();
+        drop(handles);
+        sched::leave_user_space();
+        let space = p.space.lock().take();
+        drop(space);
+        LIVE.fetch_sub(1, Ordering::Relaxed);
+        let waiters = {
+            let mut end = p.end.lock();
+            end.status = Some(status);
+            core::mem::take(&mut end.waiters)
+        };
+        for t in waiters {
+            sched::unpark(t);
+        }
+    }
+    sched::exit()
+}
+
+/// The CPU caught the current process doing something it may not.
+pub fn fault(vector: u64, what: &str, rip: u64, address: Option<u64>) -> ! {
+    {
+        let p = current();
+        match address {
+            Some(a) => log!("process {} ({}) stopped: {} at {:#x}, address {:#x}", p.name, p.id, what, rip, a),
+            None => log!("process {} ({}) stopped: {} at {:#x}", p.name, p.id, what, rip),
+        }
+    }
+    exit(STATUS_FAULT + vector)
+}
+
+impl Process {
+    /// Ask the process to stop. It ends the next time it would run user code.
+    pub fn kill(&self) {
+        self.stopping.store(true, Ordering::Relaxed);
+        if let Some(t) = *self.thread.lock() {
+            sched::interrupt(t);
+        }
+    }
+
+    /// Wait for the process to end, until `deadline`.
+    pub fn wait(&self, deadline: u64) -> Result<u64, Error> {
+        let me = sched::current();
+        loop {
+            {
+                let mut end = self.end.lock();
+                end.waiters.retain(|t| *t != me);
+                if let Some(s) = end.status {
+                    return Ok(s);
+                }
+                if stopping() {
+                    return Err(Error::Killed);
+                }
+                if time::micros() >= deadline {
+                    return Err(Error::TimedOut);
+                }
+                end.waiters.push(me);
+            }
+            sched::park_until(deadline);
+        }
+    }
+
+    pub fn read(&self, va: u64, out: &mut [u8]) -> Result<(), Error> {
+        self.space.lock().as_ref().ok_or(Error::BadAddress)?.read(va, out)
+    }
+
+    pub fn write(&self, va: u64, data: &[u8]) -> Result<(), Error> {
+        self.space.lock().as_ref().ok_or(Error::BadAddress)?.write(va, data)
+    }
+
+    /// Give the process `len` more bytes of zeroed memory.
+    pub fn map(&self, len: u64) -> Result<u64, Error> {
+        if len == 0 {
+            return Err(Error::BadArgument);
+        }
+        let pages = len.div_ceil(PAGE);
+        let base = *self.next_map.lock();
+        // Check first, so a refusal does not leave half of it behind.
+        if !self.space.lock().as_ref().ok_or(Error::BadAddress)?.has_room(pages as usize) {
+            return Err(Error::NoMemory);
+        }
+        for i in 0..pages {
+            // Locked per page: a large request must not hold off interrupts.
+            let mut space = self.space.lock();
+            let r = space.as_mut().ok_or(Error::BadAddress)?.map(base + i * PAGE, true, false);
+            if let Err(e) = r {
+                // Memory ran out under us. Never reuse the part we did map.
+                *self.next_map.lock() = base + (i + 1) * PAGE;
+                return Err(e);
+            }
+        }
+        // An unmapped page between requests catches overruns.
+        *self.next_map.lock() = base + (pages + 1) * PAGE;
+        Ok(base)
+    }
+}

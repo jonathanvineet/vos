@@ -27,6 +27,7 @@ def main():
     ap.add_argument("--uefi", action="store_true")
     ap.add_argument("--shot", help="save a PNG of the screen at the end (macOS)")
     ap.add_argument("--timeout", type=float, default=60)
+    ap.add_argument("--cpu", help="QEMU CPU model, for example max")
     ap.add_argument("--mem", default="256", help="guest RAM in MB")
     a = ap.parse_args()
 
@@ -37,6 +38,8 @@ def main():
            "-cdrom", str(ROOT / "build/vos.iso"), "-vga", "std",
            "-display", "none", "-no-reboot", "-monitor", "stdio",
            "-serial", f"file:{serial}"]
+    if a.cpu:
+        cmd += ["-cpu", a.cpu]
     if a.uefi:
         exe = pathlib.Path(shutil.which("qemu-system-x86_64")).resolve()
         fw = exe.parent.parent / "share/qemu"

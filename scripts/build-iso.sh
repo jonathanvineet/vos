@@ -15,6 +15,7 @@ LIMINE_DIR="limine-boot"
 LIMINE_BRANCH="v8.x-binary"
 ISO_ROOT="build/iso_root"
 ISO_OUT="build/vos.iso"
+USER_TARGET="x86_64-unknown-linux-gnu"
 
 # Homebrew installs rustup's shims outside the default PATH on macOS.
 if ! command -v cargo >/dev/null 2>&1 && [ -d /opt/homebrew/opt/rustup/bin ]; then
@@ -36,8 +37,10 @@ fi
 # --- 2. kernel ------------------------------------------------------------
 echo ">> building kernel ($PROFILE)"
 if [ "$PROFILE" = "release" ]; then
+    cargo build --release -p vos-user --target "$USER_TARGET"
     cargo build --release ${VOS_FEATURES:+--features "$VOS_FEATURES"}
 else
+    cargo build -p vos-user --target "$USER_TARGET"
     cargo build ${VOS_FEATURES:+--features "$VOS_FEATURES"}
 fi
 KERNEL="target/x86_64-unknown-none/$PROFILE/vos"
@@ -49,6 +52,13 @@ mkdir -p "$ISO_ROOT/boot/limine" "$ISO_ROOT/EFI/BOOT"
 
 cp "$KERNEL"            "$ISO_ROOT/boot/vos"
 cp boot/limine.conf     "$ISO_ROOT/boot/limine/"
+# Every program becomes a module the bootloader loads next to the kernel.
+mkdir -p "$ISO_ROOT/boot/bin"
+for src in user/src/bin/*.rs; do
+    prog="$(basename "$src" .rs)"
+    cp "target/$USER_TARGET/$PROFILE/$prog" "$ISO_ROOT/boot/bin/"
+    printf '    module_path: boot():/boot/bin/%s\n' "$prog" >>"$ISO_ROOT/boot/limine/limine.conf"
+done
 cp "$LIMINE_DIR"/limine-bios.sys \
    "$LIMINE_DIR"/limine-bios-cd.bin \
    "$LIMINE_DIR"/limine-uefi-cd.bin  "$ISO_ROOT/boot/limine/"

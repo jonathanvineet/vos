@@ -52,6 +52,8 @@ impl Write for Port {
 }
 
 pub fn print(args: fmt::Arguments) {
+    // Lines from different threads must not interleave.
+    let _masked = crate::sync::Masked::new();
     let _ = Port.write_fmt(args);
 }
 

@@ -6,10 +6,14 @@
 //! the AI service turns, and the scheduler never waits for anyone to turn it.
 
 use crate::sync::{Lock, Masked};
-use crate::{mem, time};
+use crate::mem::paging;
+use crate::process::Process;
+use crate::{gdt, mem, syscall, time};
 use alloc::boxed::Box;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::arch::naked_asm;
+use core::arch::{asm, naked_asm};
+use core::sync::atomic::Ordering;
 
 const STACK: u64 = 64 * 1024;
 /// Timer ticks a thread may run before an equal gets a turn: 20 ms.
@@ -42,8 +46,24 @@ enum State {
     Running,
     /// Until `time::micros` reaches this.
     Sleeping(u64),
-    Parked,
+    /// Until unparked, or `time::micros` reaches this.
+    Parked(u64),
     Dead,
+}
+
+/// The SSE and x87 registers of a user thread. The kernel itself uses none, so
+/// they only need saving when switching between threads.
+#[repr(C, align(16))]
+struct Fpu([u8; 512]);
+
+impl Fpu {
+    /// The state a program expects to start with.
+    fn new() -> Box<Fpu> {
+        let mut f = Box::new(Fpu([0; 512]));
+        f.0[0..2].copy_from_slice(&0x037fu16.to_le_bytes()); // x87 control
+        f.0[24..28].copy_from_slice(&0x1f80u32.to_le_bytes()); // MXCSR
+        f
+    }
 }
 
 struct Thread {
@@ -59,6 +79,11 @@ struct Thread {
     /// An `unpark` that arrived before the matching `park`.
     token: bool,
     joiner: Option<Tid>,
+    /// Top-level page table to run on.
+    root: u64,
+    /// Both present only for threads of a process.
+    fpu: Option<Box<Fpu>>,
+    process: Option<Arc<Process>>,
 }
 
 struct Sched {
@@ -111,7 +136,14 @@ impl Sched {
             .map(|(i, level, _)| (i, level))
     }
 
-    fn insert(&mut self, stack: u64, rsp: u64, priority: Priority, state: State) -> Tid {
+    fn insert(
+        &mut self,
+        stack: u64,
+        rsp: u64,
+        priority: Priority,
+        state: State,
+        user: Option<(Arc<Process>, u64)>,
+    ) -> Tid {
         let slot = match self.threads.iter().position(|t| t.is_none()) {
             Some(i) => i,
             None => {
@@ -120,6 +152,10 @@ impl Sched {
             }
         };
         self.generation += 1;
+        let (process, root) = match user {
+            Some((p, root)) => (Some(p), root),
+            None => (None, paging::kernel_root()),
+        };
         let id = Tid(self.generation << 32 | slot as u64);
         self.threads[slot] = Some(Box::new(Thread {
             id,
@@ -131,19 +167,26 @@ impl Sched {
             slice: SLICE,
             token: false,
             joiner: None,
+            root,
+            fpu: process.is_some().then(Fpu::new),
+            process,
         }));
         id
     }
 
-    /// Free finished threads. Never the current one: it is still on its stack.
-    fn reap(&mut self) {
+    /// Collect finished threads. Never the current one: it is still on its
+    /// stack. The caller drops them once the lock is released.
+    fn reap(&mut self) -> Vec<Box<Thread>> {
+        let mut dead_threads = Vec::new();
         for i in 0..self.threads.len() {
             let dead = matches!(&self.threads[i], Some(t) if t.state == State::Dead);
             if dead && i != self.current {
                 let t = self.threads[i].take().unwrap();
                 self.free_stacks.push(t.stack);
+                dead_threads.push(t);
             }
         }
+        dead_threads
     }
 }
 
@@ -177,7 +220,7 @@ unsafe extern "C" fn enter() {
 pub fn init(priority: Priority) {
     {
         let mut s = SCHED.lock();
-        let id = s.insert(0, 0, priority, State::Running);
+        let id = s.insert(0, 0, priority, State::Running, None);
         s.current = id.slot();
     }
     spawn(IDLE, idle, 0);
@@ -192,17 +235,36 @@ extern "C" fn idle(_: usize) {
 
 /// Start a thread. It ends when `f` returns.
 pub fn spawn(priority: Priority, f: extern "C" fn(usize), arg: usize) -> Tid {
-    let recycled = {
+    start(priority, f, arg, None)
+}
+
+/// Start a thread for a process, on the address space under `root`.
+pub fn spawn_user(
+    priority: Priority,
+    f: extern "C" fn(usize),
+    process: Arc<Process>,
+    root: u64,
+) -> Tid {
+    start(priority, f, 0, Some((process, root)))
+}
+
+fn start(
+    priority: Priority,
+    f: extern "C" fn(usize),
+    arg: usize,
+    user: Option<(Arc<Process>, u64)>,
+) -> Tid {
+    let (finished, recycled) = {
         let mut s = SCHED.lock();
-        s.reap();
-        s.free_stacks.pop()
+        (s.reap(), s.free_stacks.pop())
     };
+    drop(finished);
     let stack = recycled.unwrap_or_else(|| mem::alloc_stack(STACK));
     // What `switch` pops: r15 r14 r13 r12 rbx rbp, then the return address.
     let frame = [0, 0, 0, arg as u64, f as usize as u64, 0, enter as *const () as u64];
     let rsp = stack - size_of_val(&frame) as u64;
     unsafe { (rsp as *mut [u64; 7]).write(frame) };
-    SCHED.lock().insert(stack, rsp, priority, State::Ready)
+    SCHED.lock().insert(stack, rsp, priority, State::Ready, user)
 }
 
 /// Give the CPU to the best ready thread, if there is one. The caller has
@@ -224,7 +286,24 @@ fn reschedule() {
             return;
         }
         let next = t.rsp;
-        let save: *mut u64 = &mut s.threads[old].as_deref_mut().unwrap().rsp;
+        gdt::set_kernel_stack(t.stack);
+        syscall::KERNEL_RSP.store(t.stack, Ordering::Relaxed);
+        let (root, load) = (t.root, t.fpu.as_deref().map(|f| f as *const Fpu));
+        let was = s.threads[old].as_deref_mut().unwrap();
+        unsafe {
+            // Interrupts are masked and the kernel uses none of these registers,
+            // so this can happen before the stacks change over.
+            if let Some(f) = was.fpu.as_deref_mut() {
+                asm!("fxsave64 [{}]", in(reg) f, options(nostack));
+            }
+            if let Some(f) = load {
+                asm!("fxrstor64 [{}]", in(reg) f, options(nostack));
+            }
+            if root != was.root {
+                paging::activate(root);
+            }
+        }
+        let save: *mut u64 = &mut was.rsp;
         (save, next)
     };
     // The lock is free but interrupts stay masked across the switch. `save`
@@ -241,7 +320,7 @@ pub fn tick() {
         }
         let now = time::micros();
         for t in s.threads.iter_mut().flatten() {
-            if matches!(t.state, State::Sleeping(until) if until <= now) {
+            if matches!(t.state, State::Sleeping(until) | State::Parked(until) if until <= now) {
                 Sched::make_ready(t);
             }
         }
@@ -262,7 +341,12 @@ pub fn tick() {
 }
 
 pub fn sleep_ms(ms: u64) {
-    let until = time::micros() + ms * 1000;
+    sleep_us(ms * 1000);
+}
+
+/// Sleep for at least `us`. Can end early if `interrupt` is called.
+pub fn sleep_us(us: u64) {
+    let until = time::micros().saturating_add(us);
     let _masked = Masked::new();
     SCHED.lock().current().state = State::Sleeping(until);
     reschedule();
@@ -274,6 +358,11 @@ pub fn current() -> Tid {
 
 /// Wait until someone calls `unpark`. Returns at once if they already have.
 pub fn park() {
+    park_until(u64::MAX);
+}
+
+/// Like `park`, but also returns once `time::micros` reaches `deadline`.
+pub fn park_until(deadline: u64) {
     let _masked = Masked::new();
     {
         let mut s = SCHED.lock();
@@ -281,7 +370,7 @@ pub fn park() {
         if core::mem::take(&mut t.token) {
             return;
         }
-        t.state = State::Parked;
+        t.state = State::Parked(deadline);
     }
     reschedule();
 }
@@ -291,7 +380,7 @@ pub fn park() {
 pub fn unpark(id: Tid) {
     let mut s = SCHED.lock();
     if let Some(t) = s.get(id) {
-        if t.state == State::Parked {
+        if let State::Parked(_) = t.state {
             Sched::make_ready(t);
         } else {
             t.token = true;
@@ -299,8 +388,37 @@ pub fn unpark(id: Tid) {
     }
 }
 
+/// Wake a thread out of any kind of wait, so it can notice it should stop.
+pub fn interrupt(id: Tid) {
+    let mut s = SCHED.lock();
+    if let Some(t) = s.get(id) {
+        t.token = true;
+        if let State::Parked(_) | State::Sleeping(_) = t.state {
+            Sched::make_ready(t);
+        }
+    }
+}
+
+/// The process the running thread belongs to.
+pub fn process() -> Option<Arc<Process>> {
+    let mut s = SCHED.lock();
+    if s.threads.is_empty() {
+        return None;
+    }
+    s.current().process.clone()
+}
+
+/// Move the current thread onto the kernel's own page tables, so that its
+/// process's can be freed.
+pub fn leave_user_space() {
+    let root = paging::kernel_root();
+    let mut s = SCHED.lock();
+    s.current().root = root;
+    unsafe { paging::activate(root) };
+}
+
 /// End the current thread.
-extern "C" fn exit() -> ! {
+pub extern "C" fn exit() -> ! {
     let _masked = Masked::new();
     let joiner = {
         let mut s = SCHED.lock();

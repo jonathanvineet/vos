@@ -10,7 +10,7 @@ against it.
 Phase 1: a bootable hybrid BIOS/UEFI ISO that loads a bare-metal `no_std` Rust
 kernel and plays the Gotham boot splash on the framebuffer. The kernel manages
 its own memory, handles the timer, keyboard and mouse, runs preemptive threads,
-and reports CPU exceptions over serial. No user mode, filesystem or AI yet.
+and runs isolated programs in user mode. No filesystem, desktop or AI yet.
 
 ## Layout
 
@@ -27,6 +27,11 @@ kernel/src/
   theme.rs     Gotham palette — monochrome, no hue (see VISION.md)
   time.rs      TSC clock, calibrated once against the PIT, and the tick
   sched.rs     threads, priorities with aging, preemption, sleep, park
+  process.rs   processes: start, end, wait, kill
+  object.rs    kernel objects, handles with rights, channels
+  syscall.rs   system call entry and every call
+  elf.rs       program loader
+  models.rs    GENERATED 3D meshes — see tools/gen_models.py
   pic.rs       interrupt controllers
   input.rs     PS/2 keyboard and mouse, decoded into an event queue
   serial.rs    COM1 debug log, the `log!` macro
@@ -36,12 +41,17 @@ kernel/src/
   sync.rs      `Lock`: masks interrupts while held
   mem/         frame allocator, page tables, heap, kernel stacks
   mathx.rs     the float helpers core doesn't provide
+abi/           numbers and types shared by the kernel and programs
+user/          the program library (`vos`), and programs in src/bin/
 boot/limine.conf
 scripts/build-iso.sh, scripts/run-qemu.sh
-tools/gen_emblem.py, tools/gen_font.py
+tools/gen_emblem.py, tools/gen_font.py, tools/gen_models.py
+docs/DESIGN.md, docs/UI.md
 ```
 
-`emblem.rs` and `glyphs.rs` are generated — edit the tools, not the output.
+Every file in `user/src/bin/` becomes a program in the boot image.
+
+`emblem.rs`, `glyphs.rs` and `models.rs` are generated — edit the tools, not the output.
 `gen_emblem.py` needs the reference artwork in the project root.
 
 ## Build and run
@@ -68,8 +78,14 @@ exhaustion. The pilot plan and design decisions are in `docs/DESIGN.md`.
 
 ## Constraints that bite
 
-- **Exceptions halt the machine.** `trap.rs` prints a register report on COM1
-  and stops.
+- **Kernel exceptions halt the machine.** `trap.rs` prints a register report on
+  COM1 and stops. The same fault in a program only ends that program.
+- **Never follow a user pointer.** Go through `Process::read` and `write`, which
+  check it. Everything in `syscall.rs` is untrusted input.
+- **Do not drop a `Handle` while holding a lock.** Closing one can wake threads
+  and free memory.
+- **Anything that waits for a process must check `process::stopping`**, or that
+  process cannot be killed.
 - **Interrupt handlers must not allocate or block.** Data they share with other
   code goes behind `sync::Lock`, held briefly.
 - **The kernel is soft-float.** It uses no vector registers, so trap entry does

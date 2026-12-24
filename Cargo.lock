@@ -3,5 +3,19 @@
 version = 4
 
 [[package]]
+name = "vos-abi"
+version = "0.1.0"
+
+[[package]]
 name = "vos-kernel"
 version = "0.1.0"
+dependencies = [
+ "vos-abi",
+]
+
+[[package]]
+name = "vos-user"
+version = "0.1.0"
+dependencies = [
+ "vos-abi",
+]

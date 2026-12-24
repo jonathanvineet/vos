@@ -4,18 +4,20 @@
 //! page has exactly the permissions it needs: nothing is both writable and
 //! executable, and no kernel page is visible to user mode.
 
-use super::{frame, phys_to_virt, virt_to_phys, HUGE, PAGE};
+use super::{frame, phys_to_virt, virt_to_phys, HEAP_BASE, HUGE, PAGE, STACK_BASE};
+use crate::io::{rdmsr, wrmsr};
 use crate::limine::{self, MemEntry, MEM_BAD, MEM_FRAMEBUFFER, MEM_RESERVED};
 use crate::sync::Lock;
 use core::arch::asm;
 
 pub const PRESENT: u64 = 1;
 pub const WRITE: u64 = 1 << 1;
+pub const USER: u64 = 1 << 2;
 const WRITE_THROUGH: u64 = 1 << 3;
 const HUGE_BIT: u64 = 1 << 7;
 const GLOBAL: u64 = 1 << 8;
 pub const NO_EXEC: u64 = 1 << 63;
-const ADDR: u64 = 0x000f_ffff_ffff_f000;
+pub const ADDR: u64 = 0x000f_ffff_ffff_f000;
 
 /// Selects write-combining through the PAT, whose select bit moves with the
 /// page size.
@@ -40,16 +42,6 @@ pub enum MapError {
     AlreadyMapped,
 }
 
-unsafe fn rdmsr(msr: u32) -> u64 {
-    let (lo, hi): (u32, u32);
-    asm!("rdmsr", in("ecx") msr, out("eax") lo, out("edx") hi, options(nomem, nostack));
-    ((hi as u64) << 32) | lo as u64
-}
-
-unsafe fn wrmsr(msr: u32, v: u64) {
-    asm!("wrmsr", in("ecx") msr, in("eax") v as u32, in("edx") (v >> 32) as u32, options(nostack));
-}
-
 unsafe fn table(phys: u64) -> *mut u64 {
     phys_to_virt(phys) as *mut u64
 }
@@ -66,7 +58,8 @@ unsafe fn map_in(root: u64, va: u64, pa: u64, flags: u64, leaf: u32) -> Result<(
         let e = t.add(index(va, level));
         if *e & PRESENT == 0 {
             let new = frame::alloc_zeroed().ok_or(MapError::OutOfMemory)?;
-            *e = new | PRESENT | WRITE; // the leaf decides the real permissions
+            // The leaf decides the real permissions.
+            *e = new | PRESENT | WRITE | (flags & USER);
         } else if *e & HUGE_BIT != 0 {
             return Err(MapError::AlreadyMapped);
         }
@@ -146,7 +139,15 @@ pub unsafe fn init(map: &[&MemEntry], fb: &limine::Framebuffer) {
         }
     }
 
-    wrmsr(IA32_EFER, rdmsr(IA32_EFER) | (1 << 11)); // honour NO_EXEC
+    // Every address space shares these top-level entries, so they must exist
+    // before the first one is copied.
+    for base in [HEAP_BASE, STACK_BASE] {
+        let new = frame::alloc_zeroed().expect("out of memory");
+        *table(root).add(index(base, 3)) = new | PRESENT | WRITE;
+    }
+
+    // Honour NO_EXEC, and allow `syscall`.
+    wrmsr(IA32_EFER, rdmsr(IA32_EFER) | 1 << 11 | 1 << 0);
     wrmsr(IA32_PAT, PAT_LAYOUT);
     asm!(
         "mov {t}, cr0",
@@ -173,10 +174,95 @@ pub fn map_kernel_page(va: u64) -> Result<(), MapError> {
     r
 }
 
+pub fn kernel_root() -> u64 {
+    *ROOT.lock()
+}
+
+/// Switch address spaces.
+///
+/// # Safety
+/// `root` must be a live top-level table that shares the kernel half.
+pub unsafe fn activate(root: u64) {
+    asm!("mov cr3, {}", in(reg) root, options(nostack, preserves_flags));
+}
+
+/// Turn on what user mode needs: SSE, and the CPU's protections against the
+/// kernel touching user memory by mistake.
+///
+/// # Safety
+/// Call once, after `init`.
+pub unsafe fn prepare_user_mode() {
+    use core::arch::x86_64::__cpuid_count;
+    let mut cr4 = 1 << 9 | 1 << 10; // fxsave, and SSE exceptions
+    if __cpuid_count(0, 0).eax >= 7 {
+        let f = __cpuid_count(7, 0);
+        for (have, bit) in [
+            (f.ebx & 1 << 7, 20),  // SMEP: never execute user pages
+            (f.ebx & 1 << 20, 21), // SMAP: never access them either
+            (f.ecx & 1 << 2, 11),  // UMIP: hide descriptor table addresses
+        ] {
+            if have != 0 {
+                cr4 |= 1u64 << bit;
+            }
+        }
+    }
+    asm!(
+        "mov {t}, cr0",
+        "and {t}, {clear}", // no x87 emulation, no lazy switching
+        "or {t}, 0x22",     // monitor coprocessor, native x87 errors
+        "mov cr0, {t}",
+        "mov {t}, cr4",
+        "or {t}, {cr4}",
+        "mov cr4, {t}",
+        t = out(reg) _,
+        clear = const !0b1100i32,
+        cr4 = in(reg) cr4,
+    );
+}
+
+/// A top-level table with the kernel half filled in and nothing else.
+pub fn new_user_root() -> Option<u64> {
+    let kernel = kernel_root();
+    let root = frame::alloc_zeroed()?;
+    unsafe { core::ptr::copy_nonoverlapping(table(kernel).add(256), table(root).add(256), 256) };
+    Some(root)
+}
+
+/// # Safety
+/// `root` came from `new_user_root`, `va` is in the user half, and `pa` is a
+/// frame that nothing else owns.
+pub unsafe fn map_user(root: u64, va: u64, pa: u64, flags: u64) -> Result<(), MapError> {
+    map_in(root, va, pa, flags, 0)
+}
+
+/// Free every frame and table in the user half, then the root itself.
+///
+/// # Safety
+/// The tables must not be in use by the CPU or anyone else.
+pub unsafe fn free_user_root(root: u64) {
+    unsafe fn free(phys: u64, level: u32) {
+        if level > 0 {
+            // The top level's other half belongs to the kernel.
+            for i in 0..if level == 4 { 256 } else { 512 } {
+                let e = *table(phys).add(i);
+                if e & PRESENT != 0 {
+                    free(e & ADDR, level - 1);
+                }
+            }
+        }
+        frame::free(phys);
+    }
+    free(root, 4);
+}
+
 /// The page table entry behind a kernel address, if it is mapped.
 pub fn entry(va: u64) -> Option<u64> {
-    let root = ROOT.lock();
-    let mut phys = *root;
+    lookup(kernel_root(), va)
+}
+
+/// The page table entry for `va` in the tree under `root`.
+pub fn lookup(root: u64, va: u64) -> Option<u64> {
+    let mut phys = root;
     for level in (0..4).rev() {
         let e = unsafe { *table(phys).add(index(va, level)) };
         if e & PRESENT == 0 {
