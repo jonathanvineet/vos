@@ -194,9 +194,10 @@ pub fn rename(folder: Handle, old: &str, new: &str) -> Result<()> {
         .map(drop)
 }
 
-/// Returns once every change so far would survive a power cut.
-pub fn sync() -> Result<()> {
-    call5(call::SYNC, 0, 0, 0, 0, 0).map(drop)
+/// Returns once every change so far, to any file, would survive a power cut.
+/// `any` is any file or folder.
+pub fn sync(any: Handle) -> Result<()> {
+    call5(call::SYNC, any.0 as u64, 0, 0, 0, 0).map(drop)
 }
 
 /// Seconds since 1970.

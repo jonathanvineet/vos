@@ -91,6 +91,10 @@ pub struct Mutex<T> {
 
 struct Turn {
     held: bool,
+    /// The waiter it was handed to. Passing it on directly, instead of letting
+    /// everyone race for it, is what stops one thread from keeping it by asking
+    /// again and again.
+    granted: Option<Tid>,
     waiting: VecDeque<Tid>,
 }
 
@@ -100,7 +104,7 @@ pub struct MutexGuard<'a, T>(&'a Mutex<T>);
 
 impl<T> Mutex<T> {
     pub const fn new(value: T) -> Self {
-        let turn = Turn { held: false, waiting: VecDeque::new() };
+        let turn = Turn { held: false, granted: None, waiting: VecDeque::new() };
         Self { state: Lock::new(turn), value: UnsafeCell::new(value) }
     }
 
@@ -109,9 +113,12 @@ impl<T> Mutex<T> {
         loop {
             {
                 let mut s = self.state.lock();
+                if s.granted == Some(me) {
+                    s.granted = None;
+                    return MutexGuard(self);
+                }
                 if !s.held {
                     s.held = true;
-                    s.waiting.retain(|t| *t != me);
                     return MutexGuard(self);
                 }
                 // `park` can return early, and then we are still in line.
@@ -141,11 +148,13 @@ impl<T> Drop for MutexGuard<'_, T> {
     fn drop(&mut self) {
         let next = {
             let mut s = self.0.state.lock();
-            s.held = false;
-            s.waiting.pop_front()
+            s.granted = s.waiting.pop_front();
+            s.held = s.granted.is_some();
+            s.granted
         };
         if let Some(t) = next {
-            sched::unpark(t);
+            // Soon, because others may be waiting behind it.
+            sched::unpark_soon(t);
         }
     }
 }

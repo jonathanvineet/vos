@@ -27,6 +27,10 @@ struct Platter {
     /// Operations left before the power fails.
     power: usize,
     ops: usize,
+    /// The next flush fails, and what was cached is lost.
+    lose_flush: bool,
+    /// The next write fails half way.
+    tear_write: bool,
 }
 
 #[derive(Clone)]
@@ -39,6 +43,8 @@ impl Ram {
             cache: vec![],
             power: usize::MAX,
             ops: 0,
+            lose_flush: false,
+            tear_write: false,
         })))
     }
 
@@ -90,13 +96,23 @@ impl Disk for Ram {
         assert_eq!(data.len(), BLOCK);
         assert!(block < self.blocks());
         self.step()?;
-        self.0.borrow_mut().cache.push((block, data.to_vec()));
-        Ok(())
+        let mut p = self.0.borrow_mut();
+        let mut data = data.to_vec();
+        let torn = std::mem::take(&mut p.tear_write);
+        if torn {
+            data[64..].fill(0xee);
+        }
+        p.cache.push((block, data));
+        if torn { Err(IoError) } else { Ok(()) }
     }
     fn flush(&mut self) -> Result<(), IoError> {
         self.step()?;
         let mut p = self.0.borrow_mut();
-        for (b, d) in std::mem::take(&mut p.cache) {
+        let cache = std::mem::take(&mut p.cache);
+        if std::mem::take(&mut p.lose_flush) {
+            return Err(IoError);
+        }
+        for (b, d) in cache {
             let at = b as usize * BLOCK;
             p.stable[at..at + BLOCK].copy_from_slice(&d);
         }
@@ -139,6 +155,13 @@ fn mount(d: Ram) -> Fs<Ram> {
         Ok(fs) => fs,
         Err((e, _)) => panic!("mount failed: {e:?}"),
     }
+}
+
+/// Looks at the platter directly: a normal read would use up power, or fail.
+fn newest_slot(d: &Ram) -> usize {
+    let p = d.0.borrow();
+    let seq = |slot: usize| u64::from_le_bytes(p.stable[slot * BLOCK + 8..][..8].try_into().unwrap());
+    (seq(1) > seq(0)) as usize
 }
 
 /// One random operation, applied to the filesystem and, if that worked, to a
@@ -258,7 +281,7 @@ fn behaves_like_the_model() {
 /// the unflushed cache, and mount what is left.
 #[test]
 fn survives_power_cuts() {
-    let (mut during_commit, mut kept_new, mut early) = (0, 0, 0);
+    let (mut during_commit, mut kept_new, mut early, mut fallbacks) = (0, 0, 0, 0);
     for seed in 0..12_000 {
         let mut rng = Rng::new(seed);
         // Small, so blocks are reused as soon as they possibly can be.
@@ -268,17 +291,23 @@ fn survives_power_cuts() {
 
         let mut model = Model::new();
         let mut committed = model.clone();
+        let mut previous = None;
         let mut attempt = None;
         loop {
             let (before, generation) = (model.clone(), fs.generation());
             let r = step(&mut fs, &mut model, &mut rng);
             // An operation short of space commits what came before it, and only
             // that, however the operation itself then turns out.
-            if fs.generation() != generation {
-                assert_eq!(fs.generation(), generation + 1);
-                committed = before;
-                early += 1;
+            match fs.generation() - generation {
+                0 => {}
+                1 => previous = Some(std::mem::replace(&mut committed, before)),
+                2 => {
+                    previous = Some(before.clone());
+                    committed = before;
+                }
+                n => panic!("{n} commits"),
             }
+            early += (fs.generation() - generation) as usize;
             match r {
                 Err(Error::NoSpace) => {}
                 Err(_) => {
@@ -289,14 +318,31 @@ fn survives_power_cuts() {
             }
             if rng.below(6) == 0 {
                 attempt = Some(model.clone());
+                let generation = fs.generation();
                 match fs.commit() {
-                    Ok(()) => committed = attempt.take().unwrap(),
+                    Ok(()) => {
+                        let new = attempt.take().unwrap();
+                        if fs.generation() != generation {
+                            previous = Some(std::mem::replace(&mut committed, new));
+                        }
+                    }
                     Err(Error::Io) => {
                         during_commit += 1;
                         break;
                     }
                     Err(e) => panic!("{e:?}"),
                 }
+            }
+            // At any moment, losing the newest superblock must give exactly the
+            // commit before it, and say so.
+            if let (0, Some(previous)) = (rng.below(20), &previous) {
+                let copy = disk.after_power_cut(&mut rng);
+                copy.0.borrow_mut().stable[newest_slot(&disk) * BLOCK + 100] ^= 1;
+                let mut old = mount(copy);
+                assert!(old.rolled_back() && old.check());
+                assert_eq!(old.generation() + 1, fs.generation());
+                assert_eq!(&snapshot(&mut old), previous, "seed {seed}: fallback changed");
+                fallbacks += 1;
             }
             if disk.0.borrow().ops > 5000 {
                 break;
@@ -320,8 +366,8 @@ fn survives_power_cuts() {
         fs.commit().unwrap();
         assert_eq!(snapshot(&mut mount(after)), model);
     }
-    println!("{during_commit} cuts during a commit, {kept_new} kept the new state, {early} early commits");
-    assert!(during_commit > 500 && kept_new > 100);
+    println!("{during_commit} cuts during a commit, {kept_new} kept the new state, {early} early commits, {fallbacks} fallbacks");
+    assert!(during_commit > 500 && kept_new > 100 && early > 10 && fallbacks > 1000);
 }
 
 /// A full disk refuses new data but can always be cleaned up.
@@ -358,35 +404,57 @@ fn full_disk_recovers() {
     }
 }
 
-/// Damage of any kind gives an error or an intact older state, not a panic.
+/// Damage of any kind gives an error, the last commit or the one before it, and
+/// never a panic. Damage to the contents of files is not detected, so here only
+/// the rest is damaged.
 #[test]
 fn damaged_disks_do_not_panic() {
     let mut rng = Rng::new(7);
     let disk = Ram::new(200);
     let mut fs = Fs::format(disk.clone()).ok().unwrap();
     let mut model = Model::new();
-    for _ in 0..200 {
-        step(&mut fs, &mut model, &mut rng).unwrap();
+    let mut commits = vec![];
+    for _ in 0..2 {
+        for _ in 0..200 {
+            step(&mut fs, &mut model, &mut rng).unwrap();
+        }
+        fs.commit().unwrap();
+        commits.push(model.clone());
     }
-    fs.commit().unwrap();
     let good = disk.0.borrow().stable.clone();
+    let word = |at: usize| u32::from_le_bytes(good[at..at + 4].try_into().unwrap()) as usize;
+    let mut places = vec![0, 1];
+    for slot in 0..2 {
+        let count = word(slot * BLOCK + 28);
+        places.extend((0..count).map(|i| word(slot * BLOCK + 32 + i * 4)));
+    }
+    let mut results = [0; 3];
     for _ in 0..20_000 {
         let r = Ram::new(0);
         let mut bytes = good.clone();
         for _ in 0..=rng.below(4) {
-            let i = match rng.below(3) {
-                0 => rng.below(200),
-                1 => rng.below(2 * BLOCK),
-                _ => rng.below(bytes.len()),
-            };
+            let within = if rng.below(2) == 0 { 200 } else { BLOCK };
+            let i = places[rng.below(places.len())] * BLOCK + rng.below(within);
             bytes[i] = rng.below(256) as u8;
         }
         r.0.borrow_mut().stable = bytes;
-        if let Ok(mut fs) = Fs::mount(r) {
-            assert!(fs.check());
-            snapshot(&mut fs);
+        match Fs::mount(r) {
+            Ok(mut fs) => {
+                assert!(fs.check());
+                let found = snapshot(&mut fs);
+                let old = found != commits[1];
+                assert!(!old || (found == commits[0] && fs.rolled_back()));
+                results[old as usize] += 1;
+            }
+            Err((e, _)) => {
+                // Unknown if both signatures are gone. Never blank.
+                assert!(matches!(e, MountError::Damaged | MountError::Unknown));
+                results[2] += 1;
+            }
         }
     }
+    println!("damaged disks: newest, older, refused: {results:?}");
+    assert!(results.iter().all(|&n| n > 100));
 }
 
 /// Checksums stop accidents. This gets past them, as a hostile image would.
@@ -496,4 +564,272 @@ fn names_and_limits() {
     let mut fs = mount(fs.into_disk());
     assert!(fs.check());
     assert!(snapshot(&mut fs).len() > 4000);
+}
+
+/// Faults that pass, unlike a power cut: writes that fail half way, flushes that
+/// lose data, and resets that leave the disk's cache alive. Between them come
+/// real power cuts, all on the same disk.
+#[test]
+fn survives_passing_faults() {
+    let mut seen = [0; 4];
+    for seed in 0..4000 {
+        let mut rng = Rng::new(seed ^ 0xfa17);
+        let mut disk = Ram::new(24 + rng.below(80));
+        let mut fs = Fs::format(disk.clone()).ok().unwrap();
+        let mut model = Model::new();
+        let mut committed = model.clone();
+        for round in 0..200 {
+            let fault = rng.below(30);
+            match fault {
+                0 => disk.0.borrow_mut().tear_write = true,
+                1 => disk.0.borrow_mut().lose_flush = true,
+                _ => {}
+            }
+            let (before, generation) = (model.clone(), fs.generation());
+            let r = step(&mut fs, &mut model, &mut rng);
+            if fs.generation() != generation {
+                committed = before;
+            }
+            let mut attempt = None;
+            match r {
+                Ok(()) | Err(Error::NoSpace) => {}
+                Err(Error::Io) => {
+                    // A write may have been done in part. Take what the
+                    // filesystem now says as the truth, but only for the one
+                    // file: nothing else may have changed.
+                    let now = snapshot(&mut fs);
+                    let differ = model.keys().filter(|k| now.get(*k) != model.get(*k)).count();
+                    assert!(now.len() == model.len() && differ <= 1, "seed {seed} round {round}");
+                    model = now;
+                }
+                Err(Error::ReadOnly) => {}
+                Err(e) => panic!("{e:?}"),
+            }
+            assert!(fs.check());
+            if rng.below(5) == 0 {
+                let generation = fs.generation();
+                match fs.commit() {
+                    Ok(()) => committed = model.clone(),
+                    Err(Error::Io | Error::ReadOnly) => attempt = Some(model.clone()),
+                    Err(e) => panic!("{e:?}"),
+                }
+                assert!(fs.generation() <= generation + 1);
+            }
+            {
+                let mut p = disk.0.borrow_mut();
+                p.tear_write = false;
+                p.lose_flush = false;
+            }
+            let restart = rng.below(25);
+            if restart < 2 || fs.commit() == Err(Error::ReadOnly) {
+                // 0: the power goes. Otherwise a reset, and the cache survives.
+                if restart == 0 {
+                    disk = disk.after_power_cut(&mut rng);
+                }
+                fs = mount(disk.clone());
+                let found = snapshot(&mut fs);
+                assert!(
+                    found == committed || found == model || Some(&found) == attempt.as_ref(),
+                    "seed {seed} round {round}: neither the old state nor the new"
+                );
+                // Mounting made it safe, whatever it was.
+                committed = found.clone();
+                model = found;
+                seen[2 + (restart == 0) as usize] += 1;
+            } else {
+                committed = model.clone();
+            }
+            if fault < 2 {
+                seen[fault] += 1;
+            }
+        }
+    }
+    println!("torn writes, lost flushes, resets, power cuts: {seen:?}");
+    assert!(seen.iter().all(|&n| n > 1000));
+}
+
+fn put(fs: &mut Fs<Ram>, path: &str, data: &[u8]) -> Id {
+    let id = fs.create(ROOT, path, false, 0).unwrap();
+    fs.write(id, 0, data, 0).unwrap();
+    id
+}
+
+#[test]
+fn a_failed_flush_is_never_papered_over() {
+    let disk = Ram::new(64);
+    let mut fs = Fs::format(disk.clone()).ok().unwrap();
+    put(&mut fs, "letter", b"important");
+    disk.0.borrow_mut().lose_flush = true;
+    assert_eq!(fs.commit(), Err(Error::Io));
+    assert_eq!(fs.commit(), Err(Error::ReadOnly));
+    assert!(snapshot(&mut mount(disk)).is_empty());
+}
+
+#[test]
+fn a_failed_write_leaves_earlier_bytes_alone() {
+    let disk = Ram::new(64);
+    let mut fs = Fs::format(disk.clone()).ok().unwrap();
+    let log = put(&mut fs, "log", &[b'A'; 100]);
+    disk.0.borrow_mut().tear_write = true;
+    assert_eq!(fs.write(log, 100, b"more", 0), Err(Error::Io));
+    fs.commit().unwrap();
+    assert_eq!(snapshot(&mut mount(disk))["/log"], Some(vec![b'A'; 100]));
+}
+
+/// After a restart too, the older of the two commits must stay whole for as long
+/// as it is the fallback.
+#[test]
+fn the_fallback_survives_a_restart() {
+    let mut checked = 0;
+    for seed in 0..3000 {
+        let mut rng = Rng::new(seed ^ 0xba7);
+        let disk = Ram::new(24 + rng.below(40));
+        let mut fs = Fs::format(disk.clone()).ok().unwrap();
+        let mut model = Model::new();
+        let mut commits = vec![];
+        for _ in 0..3 {
+            for _ in 0..15 {
+                let _ = step(&mut fs, &mut model, &mut rng);
+            }
+            // Something must change, or there is no commit.
+            let _ = fs.create(ROOT, &format!("n{}", commits.len()), true, 0).map(|_| {
+                model.insert(format!("/n{}", commits.len()), None);
+            });
+            let generation = fs.generation();
+            fs.commit().unwrap();
+            if fs.generation() == generation + 1 {
+                commits.push(model.clone());
+            }
+        }
+        let mut fs = mount(disk.clone());
+        let generation = fs.generation();
+        if commits.len() < 3 {
+            continue;
+        }
+        for _ in 0..30 {
+            let _ = step(&mut fs, &mut model, &mut rng);
+            if fs.generation() != generation {
+                break;
+            }
+            let copy = Ram::new(0);
+            {
+                let (from, mut to) = (disk.0.borrow(), copy.0.borrow_mut());
+                to.stable = from.stable.clone();
+                for (b, d) in &from.cache {
+                    to.stable[*b as usize * BLOCK..][..BLOCK].copy_from_slice(d);
+                }
+            }
+            let slot = newest_slot(&copy);
+            copy.0.borrow_mut().stable[slot * BLOCK + 100] ^= 1;
+            assert_eq!(snapshot(&mut mount(copy)), commits[1], "seed {seed}");
+            checked += 1;
+        }
+    }
+    println!("{checked} fallbacks after a restart");
+    assert!(checked > 1000);
+}
+
+/// The reset comes when a superblock is written but not yet safe.
+#[test]
+fn a_reset_does_not_trust_the_cache() {
+    let disk = Ram::new(24);
+    let mut fs = Fs::format(disk.clone()).ok().unwrap();
+    put(&mut fs, "alice", &[1; 9000]);
+    fs.commit().unwrap();
+    fs.remove(ROOT, "alice", 0).unwrap();
+    let old = disk.0.borrow().stable.clone();
+    fs.commit().unwrap();
+    {
+        let mut p = disk.0.borrow_mut();
+        for b in 0..2 {
+            let r = b * BLOCK..(b + 1) * BLOCK;
+            let new = p.stable[r.clone()].to_vec();
+            if new != old[r.clone()] {
+                p.stable[r.clone()].copy_from_slice(&old[r]);
+                p.cache.push((b as u32, new));
+            }
+        }
+        assert_eq!(p.cache.len(), 1);
+    }
+    let mut fs = mount(disk.clone());
+    let written = disk.0.borrow().cache.len();
+    for i in 0..3 {
+        put(&mut fs, &format!("b{i}"), &[2; 5000]);
+    }
+    // Then the power goes, and only the later writes had reached the platter.
+    disk.0.borrow_mut().cache.drain(..written);
+    disk.flush_all();
+    mount(disk);
+}
+
+impl Ram {
+    fn flush_all(&self) {
+        Disk::flush(&mut self.clone()).unwrap();
+    }
+}
+
+/// However full the disk and however fast its metadata grew, deleting works.
+#[test]
+fn a_full_disk_can_always_save_a_deletion() {
+    for (blocks, big) in [(2048, 1880), (2048, 1500), (2048, 600), (700, 500), (300, 250)] {
+        for sync_between in [false, true] {
+            let disk = Ram::new(blocks);
+            let mut fs = Fs::format(disk.clone()).ok().unwrap();
+            let id = fs.create(ROOT, "big", false, 0).unwrap();
+            let mut n = 0u64;
+            while n < big && fs.write(id, n * 4096, &[1; 4096], 0).is_ok() {
+                n += 1;
+            }
+            fs.commit().unwrap();
+            let mut files = 0;
+            while fs.create(ROOT, &format!("{files:0100}"), false, 0).is_ok() {
+                files += 1;
+                if sync_between && files % 700 == 0 {
+                    fs.commit().unwrap();
+                }
+            }
+            for i in 0..files.min(20) {
+                fs.commit().unwrap();
+                fs.remove(ROOT, &format!("{i:0100}"), 0).unwrap();
+            }
+            fs.commit().unwrap();
+            fs.remove(ROOT, "big", 0).unwrap();
+            fs.commit().unwrap();
+            assert!(fs.check());
+            // And the space really is there again, as promised.
+            let (free, _) = fs.space();
+            let id = fs.create(ROOT, "again", false, 0).unwrap();
+            fs.write(id, 0, &vec![2; free as usize * 9 / 10], 0).unwrap();
+            fs.commit().unwrap();
+        }
+    }
+}
+
+#[test]
+fn only_empty_disks_are_formatted() {
+    let kind = |d: Ram| Fs::mount(d).map(drop).map_err(|e| e.0);
+    // btrfs, ISO 9660, ext4, and something at the very end.
+    for at in [0x10040, 0x8001, 0x438, 300 * BLOCK - 1] {
+        let d = Ram::new(300);
+        d.0.borrow_mut().stable[at] = 1;
+        assert_eq!(kind(d), Err(MountError::Unknown), "{at:#x}");
+    }
+    // A power cut at any point of formatting leaves a disk that is still blank
+    // or already formatted, never one that is lost.
+    for power in 0..12 {
+        for seed in 0..200 {
+            let d = Ram::new(64);
+            d.0.borrow_mut().power = power;
+            let _ = Fs::format(d.clone());
+            let r = kind(d.after_power_cut(&mut Rng::new(seed)));
+            assert!(matches!(r, Ok(()) | Err(MountError::Blank)), "{power}: {r:?}");
+        }
+    }
+    // But a real filesystem that lost its superblocks is not blank.
+    let d = Ram::new(64);
+    let mut fs = Fs::format(d.clone()).ok().unwrap();
+    put(&mut fs, "x", b"precious");
+    fs.commit().unwrap();
+    d.0.borrow_mut().stable[..2 * BLOCK].fill(0);
+    assert_eq!(kind(d), Err(MountError::Unknown));
 }

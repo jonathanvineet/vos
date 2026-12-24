@@ -83,7 +83,7 @@ pub fn spawn(
         LIVE.fetch_sub(1, Ordering::Relaxed);
         return Err(Error::Limit);
     }
-    let built = build(name, file, arg, handles);
+    let built = build(name, file, arg, handles, parent);
     if built.is_err() {
         LIVE.fetch_sub(1, Ordering::Relaxed);
     }
@@ -103,7 +103,13 @@ pub fn spawn(
     Ok(p)
 }
 
-fn build(name: &str, file: &[u8], arg: &[u8], handles: Vec<Handle>) -> Result<(Arc<Process>, u64), Error> {
+fn build(
+    name: &str,
+    file: &[u8],
+    arg: &[u8],
+    handles: Vec<Handle>,
+    parent: Option<&Process>,
+) -> Result<(Arc<Process>, u64), Error> {
     let mut space = Space::new()?;
     let entry = elf::load(file, &mut space)?;
     for page in (USER_END - STACK..USER_END).step_by(PAGE as usize) {
@@ -122,7 +128,9 @@ fn build(name: &str, file: &[u8], arg: &[u8], handles: Vec<Handle>) -> Result<(A
         arg_len: arg.len() as u64,
         thread: Lock::new(None),
         children: Lock::new(Vec::new()),
-        channels: Arc::new(AtomicUsize::new(0)),
+        // Shared with the parent, or starting children would be a way around
+        // the limit.
+        channels: parent.map_or_else(Default::default, |p| p.channels.clone()),
         stopping: AtomicBool::new(false),
         end: Lock::new(End { status: None, waiters: Vec::new() }),
     };

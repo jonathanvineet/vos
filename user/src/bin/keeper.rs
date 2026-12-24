@@ -51,7 +51,7 @@ fn main(_: usize, _: &[u8]) -> u32 {
             sys::write_at(f, 0, &contents(n))?;
             sys::close(f)?;
             sys::rename(ROOT, "keeper.new", "keeper")?;
-            sys::sync()
+            sys::sync(ROOT)
         };
         if let Err(e) = save() {
             println!("FAILED to save: {e:?}");

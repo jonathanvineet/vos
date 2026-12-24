@@ -340,6 +340,17 @@ fn limits() -> Test {
         ensure!(sys::close(h) == Ok(()));
     }
 
+    // Children share their parent's allowance of channels.
+    let (a, b) = sys::channel().map_err(|_| "channel")?;
+    let mut got = 0;
+    for _ in 0..12 {
+        let p = sys::spawn(SPAWNER, "helper", b"channels", &[]).map_err(|_| "spawn")?;
+        ensure!(sys::wait(p, 5 * SECOND).is_ok_and(|n| { got = n; n < 128 }));
+        ensure!(sys::close(p) == Ok(()));
+    }
+    ensure!(got > 10); // and get it back when the children end
+    ensure!(sys::close(a) == Ok(()) && sys::close(b) == Ok(()));
+
     let mut kids = Vec::new();
     let stopped = loop {
         match sys::spawn(SPAWNER, "helper", b"sleep", &[]) {
@@ -537,7 +548,8 @@ fn files() -> Test {
     ensure!(sys::read(d, 0, &mut back) == Err(Error::NotFound));
     ensure!(sys::remove(ROOT, "suite") == Ok(()));
     ensure!(sys::create(dir, "ghost") == Err(Error::NotFound));
-    ensure!(sys::sync() == Ok(()));
+    ensure!(sys::sync(look) == Ok(()));
+    ensure!(sys::sync(CONSOLE) == Err(Error::BadHandle));
     for h in [dir, a, look, d] {
         ensure!(sys::close(h) == Ok(()));
     }

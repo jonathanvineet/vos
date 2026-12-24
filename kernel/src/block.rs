@@ -135,7 +135,7 @@ pub fn interrupt(irq: u8) {
     // Reading this is what makes the device release the line.
     unsafe { inb(PORT.load(Ordering::Relaxed) + ISR) };
     if let Some(t) = WAITER.lock().take() {
-        sched::unpark(t);
+        sched::unpark_soon(t);
     }
 }
 

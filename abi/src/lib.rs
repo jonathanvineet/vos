@@ -52,7 +52,8 @@ pub mod call {
     pub const REMOVE: u64 = 19;
     /// (folder, old, len, new, len) replaces an existing file in one step
     pub const RENAME: u64 = 20;
-    /// () returns once all changes to files would survive a power cut
+    /// (any file or folder) returns once all changes to files, not just to that
+    /// one, would survive a power cut
     pub const SYNC: u64 = 21;
     /// () -> seconds since 1970
     pub const TIME: u64 = 22;

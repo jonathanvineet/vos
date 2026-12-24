@@ -21,6 +21,11 @@ const SLICE: u32 = 5;
 /// Ticks of waiting that are worth one level of priority: 48 ms.
 const AGING: u64 = 12;
 
+/// Levels of priority a thread gets for having waited for a device. Without
+/// this, every block read beside a busy program would cost a whole time slice.
+/// Less than the distance between NORMAL and HIGH.
+const PROMPT: u64 = 4;
+
 /// Higher runs first.
 pub type Priority = u8;
 pub const LOW: Priority = 4;
@@ -355,6 +360,23 @@ pub fn tick() {
     }
 }
 
+/// Called after a device interrupt: run what it woke, if that is more urgent.
+/// Otherwise it would wait for the next tick, even on an idle machine.
+pub fn woke() {
+    let better = {
+        let mut s = SCHED.lock();
+        if !s.running {
+            return;
+        }
+        let best = s.best();
+        let mine = s.current().priority as u64;
+        best.is_some_and(|(_, level)| level > mine)
+    };
+    if better {
+        reschedule();
+    }
+}
+
 pub fn sleep_ms(ms: u64) {
     sleep_us(ms * 1000);
 }
@@ -402,6 +424,20 @@ pub fn unpark(id: Tid) {
     if let Some(t) = s.get(id) {
         if let State::Parked(_) = t.state {
             Sched::make_ready(t);
+        } else {
+            t.token = true;
+        }
+    }
+}
+
+/// Like `unpark`, for a thread that has something brief to do: it goes ahead of
+/// others of its priority, once.
+pub fn unpark_soon(id: Tid) {
+    let mut s = SCHED.lock();
+    if let Some(t) = s.get(id) {
+        if let State::Parked(_) = t.state {
+            Sched::make_ready(t);
+            t.ready_since = t.ready_since.saturating_sub(PROMPT * AGING);
         } else {
             t.token = true;
         }

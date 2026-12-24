@@ -109,7 +109,7 @@ fn open(disk: Virtio) -> Option<Fs<Volume>> {
     match Fs::mount(Volume::Disk(disk)) {
         Ok(fs) => {
             if fs.rolled_back() {
-                log!("files: the last save was damaged, using the one before it");
+                log!("files: the last save was unfinished or damaged, using the one before it");
             }
             Some(fs)
         }

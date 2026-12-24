@@ -202,6 +202,8 @@ extern "C" fn trap_entry(f: &mut Frame) {
         if irq == 0 {
             // May switch threads. This one resumes here when it next runs.
             sched::tick();
+        } else {
+            sched::woke();
         }
         if from_user && process::stopping() {
             // As above: only this frame is on the stack, and ending takes time.

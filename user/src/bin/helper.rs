@@ -21,6 +21,21 @@ fn main(handles: usize, arg: &[u8]) -> u32 {
             sys::sleep_ms(u64::MAX);
             1
         }
+        // Ask for the filesystem again and again, for as long as possible.
+        b"read" => {
+            let Ok(f) = sys::open(Handle(2), "big") else { return 1 };
+            let mut buf = [0; 16 * 1024];
+            loop {
+                let _ = sys::read(f, 0, &mut buf);
+            }
+        }
+        b"channels" => {
+            let mut n = 0;
+            while sys::channel().is_ok() {
+                n += 1;
+            }
+            n
+        }
         b"receive" => {
             let _ = sys::recv(CHANNEL, &mut [0; 8], FOREVER);
             1

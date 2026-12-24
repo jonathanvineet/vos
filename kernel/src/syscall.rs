@@ -154,7 +154,14 @@ fn run(p: &Process, n: u64, [a, b, c, d, e]: [u64; 5]) -> Result<u64, Error> {
             let (old, new) = (path(p, b, c)?, path(p, d, e)?);
             files::with(|fs| fs.rename(folder, &old, &new, time::wall())).map(|_| 0)
         }
-        call::SYNC => files::with(|fs| fs.commit()).map(|_| 0),
+        call::SYNC => {
+            // Any file or folder will do: it shows the caller deals in files.
+            match p.handles.lock().get(handle(a)?, 0)?.object {
+                Object::File(_) | Object::Folder(_) => {}
+                _ => return Err(Error::BadHandle),
+            }
+            files::with(|fs| fs.commit()).map(|_| 0)
+        }
         call::TIME => Ok(time::wall()),
         _ => Err(Error::BadCall),
     }

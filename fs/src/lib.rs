@@ -4,7 +4,11 @@
 //! unused blocks; `commit` then writes a new copy of all metadata, also to
 //! unused blocks, and finally one superblock pointing at it. There are two
 //! superblock slots, used in turn. Whenever the power fails, the disk holds
-//! either the whole of the last commit or the whole of the one before it.
+//! either the whole of the last commit or the whole of the one before it. The
+//! blocks of both are left alone until a newer commit replaces the older one.
+//!
+//! Metadata is checksummed. File contents are not, so a disk that quietly
+//! returns wrong data for them is not noticed.
 //!
 //! Metadata lives in memory and is rewritten completely each time. That costs
 //! more than a journal but has far fewer states to get wrong, and it is small:
@@ -33,6 +37,8 @@ const MIN_BLOCKS: u32 = 16;
 const SUPER_MAGIC: u64 = u64::from_le_bytes(*b"VOSFS\0\0\x01");
 const META_MAGIC: u64 = u64::from_le_bytes(*b"VOSMETA\x01");
 const SUPER_HEADER: usize = 32;
+/// Where `format` puts the metadata of an empty filesystem.
+const EMPTY_META: u32 = 2;
 const MAX_META: usize = (BLOCK - SUPER_HEADER - 4) / 4;
 
 pub type Id = u64;
@@ -78,7 +84,7 @@ impl From<IoError> for Error {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MountError {
-    /// All zeroes where the superblocks go: safe to format.
+    /// Nothing but zeroes, or our own unfinished formatting: safe to format.
     Blank,
     /// Something is there and it is not ours. Must not be formatted silently.
     Unknown,
@@ -110,7 +116,15 @@ struct Node {
     kind: Kind,
 }
 
-#[derive(Clone)]
+impl Node {
+    fn blocks(&self) -> &[u32] {
+        match &self.kind {
+            Kind::File { blocks, .. } => blocks,
+            Kind::Folder(_) => &[],
+        }
+    }
+}
+
 struct Bits(Vec<u64>);
 
 impl Bits {
@@ -128,6 +142,9 @@ impl Bits {
             self.0[i as usize / 64] &= !bit;
         }
     }
+    fn count(&self) -> u32 {
+        self.0.iter().map(|w| w.count_ones()).sum()
+    }
 }
 
 pub struct Fs<D> {
@@ -142,11 +159,16 @@ pub struct Fs<D> {
     free: u32,
     /// No longer wanted, but still part of the last commit.
     released: Vec<u32>,
+    /// Part of the commit before the last one only. That one is the fallback if
+    /// the last turns out unreadable, so it stays intact until it is replaced.
+    held: Vec<u32>,
     hint: u32,
     /// Where the last commit's metadata is.
     meta: Vec<u32>,
     /// Total length of all names, for sizing metadata.
     name_bytes: usize,
+    /// Blocks in files, for the same.
+    file_blocks: u32,
     seq: u64,
     slot: u32,
     dirty: bool,
@@ -180,106 +202,113 @@ impl<D: Disk> Fs<D> {
         if total < MIN_BLOCKS {
             return Err(MountError::TooSmall);
         }
+        let [superblock, meta] = empty(total);
         let zero = [0; BLOCK];
-        for slot in 0..2 {
-            disk.write(slot, &zero).map_err(|_| MountError::Io)?;
-        }
-        disk.flush().map_err(|_| MountError::Io)?;
-        let mut nodes = BTreeMap::new();
-        let root = Node {
-            parent: 0,
-            name: String::new(),
-            changed: 0,
-            kind: Kind::Folder(BTreeMap::new()),
+        let mut write = || {
+            disk.write(0, &zero)?;
+            disk.write(1, &zero)?;
+            disk.flush()?;
+            disk.write(EMPTY_META, &meta)?;
+            disk.flush()?;
+            disk.write(0, &superblock)
         };
-        nodes.insert(ROOT, root);
-        let mut fs = Fs::assemble(disk, total, nodes, ROOT + 1).ok_or(MountError::Damaged)?;
-        fs.slot = 1;
-        fs.dirty = true;
-        fs.commit().map_err(|_| MountError::Io)?;
-        Ok(fs)
+        write().map_err(|_| MountError::Io)?;
+        Fs::mount(disk).map_err(|(e, _)| e)
     }
 
     /// Open the filesystem on `disk`. Gives the disk back if it cannot.
     pub fn mount(mut disk: D) -> Result<Fs<D>, (MountError, D)> {
-        let total = disk.blocks();
-        if total < MIN_BLOCKS {
+        if disk.blocks() < MIN_BLOCKS {
             return Err((MountError::TooSmall, disk));
         }
+        match Self::load_newest(&mut disk) {
+            Ok(Ok(l)) => Ok(Fs {
+                disk,
+                name_bytes: l.nodes.values().map(|n| n.name.len()).sum(),
+                file_blocks: l.nodes.values().map(|n| n.blocks().len() as u32).sum(),
+                nodes: l.nodes,
+                next_id: l.next_id,
+                total: l.total,
+                fresh: Bits::new(l.total),
+                free: l.total - l.used.count(),
+                used: l.used,
+                released: Vec::new(),
+                held: l.held,
+                hint: 2,
+                meta: l.meta,
+                seq: l.seq,
+                slot: l.slot,
+                dirty: false,
+                failed: false,
+                rolled_back: l.rolled_back,
+            }),
+            Ok(Err(why)) => Err((why, disk)),
+            Err(IoError) => Err((MountError::Io, disk)),
+        }
+    }
+
+    fn load_newest(disk: &mut D) -> Result<Result<Loaded, MountError>, IoError> {
+        // After a reset without a power cut, the disk may show us a superblock
+        // that is still only in its cache. Building on it before it is safe
+        // could destroy the commit it replaces.
+        disk.flush()?;
+        let blocks = disk.blocks();
         let mut found: Vec<(Super, u32)> = Vec::new();
-        let (mut blank, mut ours) = (true, false);
+        let (mut ours, mut unreadable) = (false, false);
         let mut block = alloc::vec![0; BLOCK];
         for slot in 0..2 {
-            if disk.read(slot, &mut block).is_err() {
-                return Err((MountError::Io, disk));
-            }
-            blank &= block.iter().all(|&b| b == 0);
+            disk.read(slot, &mut block)?;
             ours |= block[..8] == SUPER_MAGIC.to_le_bytes();
-            if let Some(s) = Super::parse(&block, total) {
-                found.push((s, slot));
+            match Super::parse(&block, blocks) {
+                Some(s) => found.push((s, slot)),
+                None => unreadable |= block.iter().any(|&b| b != 0),
             }
         }
         found.sort_by_key(|(s, _)| core::cmp::Reverse(s.seq));
         let newest = found.first().map_or(0, |(s, _)| s.seq);
-        for (i, (s, slot)) in found.into_iter().enumerate() {
-            let bytes = match read_meta(&mut disk, &s) {
-                Ok(Some(b)) => b,
-                Ok(None) => continue,
-                Err(_) => return Err((MountError::Io, disk)),
+        let mut best: Option<Loaded> = None;
+        for (s, slot) in found {
+            let Some((nodes, next_id, used)) = load(disk, &s)? else {
+                unreadable = true;
+                continue;
             };
-            let Some((nodes, next_id)) = parse_meta(&bytes) else { continue };
-            let Some(state) = State::build(&nodes, s.total) else { continue };
-            let mut fs = Fs::with_state(disk, s.total, nodes, next_id, state);
-            for &b in &s.meta {
-                if fs.used.get(b) {
-                    return Err((MountError::Damaged, fs.disk));
+            match &mut best {
+                None => {
+                    best = Some(Loaded {
+                        nodes,
+                        next_id,
+                        total: s.total,
+                        used,
+                        held: Vec::new(),
+                        meta: s.meta,
+                        seq: newest,
+                        slot,
+                        rolled_back: false,
+                    });
                 }
-                fs.used.set(b, true);
-                fs.free -= 1;
+                // The older commit stays whole until the next one replaces it.
+                Some(l) if l.total == s.total => {
+                    l.held = (2..s.total).filter(|&b| used.get(b) && !l.used.get(b)).collect();
+                    l.held.iter().for_each(|&b| l.used.set(b, true));
+                }
+                Some(_) => {}
             }
-            fs.meta = s.meta;
-            fs.seq = newest;
-            fs.slot = slot;
-            fs.rolled_back = i > 0;
-            return Ok(fs);
         }
-        let why = if blank {
+        if let Some(mut l) = best {
+            l.rolled_back = unreadable;
+            return Ok(Ok(l));
+        }
+        Ok(Err(if never_used(disk)? {
             MountError::Blank
         } else if ours {
             MountError::Damaged
         } else {
             MountError::Unknown
-        };
-        Err((why, disk))
+        }))
     }
 
-    fn assemble(disk: D, total: u32, nodes: BTreeMap<Id, Node>, next_id: Id) -> Option<Fs<D>> {
-        let state = State::build(&nodes, total)?;
-        Some(Fs::with_state(disk, total, nodes, next_id, state))
-    }
-
-    fn with_state(disk: D, total: u32, nodes: BTreeMap<Id, Node>, next_id: Id, s: State) -> Fs<D> {
-        Fs {
-            disk,
-            name_bytes: nodes.values().map(|n| n.name.len()).sum(),
-            nodes,
-            next_id,
-            total,
-            fresh: Bits::new(total),
-            free: s.free,
-            used: s.used,
-            released: Vec::new(),
-            hint: 2,
-            meta: Vec::new(),
-            seq: 0,
-            slot: 0,
-            dirty: false,
-            failed: false,
-            rolled_back: false,
-        }
-    }
-
-    /// The newest commit was unreadable, so this is the one before it.
+    /// Something was wrong with the newest commit, so this is the one before
+    /// it. Either the power failed during that commit or the disk is damaged.
     pub fn rolled_back(&self) -> bool {
         self.rolled_back
     }
@@ -295,8 +324,11 @@ impl<D: Disk> Fs<D> {
 
     /// (free, total) in bytes.
     pub fn space(&self) -> (u64, u64) {
+        // What there would be once blocks waiting to be reused have been.
+        let next = self.meta_blocks(0);
+        let taken = 2 + self.file_blocks + 3 * next + 2;
         let b = BLOCK as u64;
-        (self.free.saturating_sub(self.reserve(0)) as u64 * b, self.total as u64 * b)
+        (self.total.saturating_sub(taken) as u64 * b, self.total as u64 * b)
     }
 
     pub fn into_disk(self) -> D {
@@ -305,13 +337,25 @@ impl<D: Disk> Fs<D> {
 
     // --- blocks -------------------------------------------------------------
 
-    /// Blocks to keep back so that a commit is always possible, given `extra`
-    /// more bytes of metadata. Without this a full disk could not even record
-    /// that a file was deleted.
+    /// The most blocks the metadata can take, with `extra` more bytes of it.
+    /// Deleting things never makes this larger, and neither does a commit.
+    fn meta_blocks(&self, extra: usize) -> u32 {
+        let blocks = self.file_blocks as usize;
+        let bytes = 64 + self.nodes.len() * 48 + self.name_bytes + blocks * 8 + extra;
+        bytes.div_ceil(BLOCK) as u32
+    }
+
+    /// Blocks to keep back so that commits are always possible. Without this a
+    /// full disk could not even record that a file was deleted.
+    ///
+    /// Each commit takes `next` blocks and gives back only what the commit two
+    /// before it used, so there must be room for the next one, the one after,
+    /// and the one after that. From then on, each gives back what it takes.
     fn reserve(&self, extra: usize) -> u32 {
-        let data = (self.total - self.free) as usize;
-        let bytes = 64 + self.nodes.len() * 48 + self.name_bytes + data * 8 + extra;
-        bytes.div_ceil(BLOCK) as u32 + 2
+        let next = self.meta_blocks(extra);
+        let first = self.held.len() as u32;
+        let second = first + self.released.len() as u32 + self.meta.len() as u32;
+        next.max((2 * next).saturating_sub(first)).max((3 * next).saturating_sub(second)) + 2
     }
 
     /// Make sure `need` blocks can be allocated, committing if that would free
@@ -319,8 +363,13 @@ impl<D: Disk> Fs<D> {
     fn make_room(&mut self, need: usize, extra: usize) -> Result<(), Error> {
         let extra = extra + need * 8;
         let enough = |fs: &Self| fs.free as usize >= need + fs.reserve(extra) as usize;
-        if !enough(self) && !self.released.is_empty() {
-            self.commit()?;
+        // Blocks come back once no commit on the disk uses them: after one
+        // commit for those held already, after two for those just released.
+        for _ in 0..2 {
+            if enough(self) || (self.released.is_empty() && self.held.is_empty()) {
+                break;
+            }
+            self.save()?;
         }
         if enough(self) {
             Ok(())
@@ -536,20 +585,16 @@ impl<D: Disk> Fs<D> {
             buf[from - start..to - start]
                 .copy_from_slice(&data[from - offset as usize..to - offset as usize]);
 
-            let target = match old {
-                Some(b) if self.fresh.get(b) => b,
-                _ => self.allocate()?,
-            };
+            // Always a new block, so that a write that fails half way cannot
+            // hurt what the file already holds.
+            let target = self.allocate()?;
             if let Err(e) = self.disk.write(target, &buf) {
-                if old != Some(target) {
-                    self.release(target);
-                }
+                self.release(target);
                 return Err(e.into());
             }
-            if old != Some(target) {
-                if let Some(b) = old {
-                    self.release(b);
-                }
+            match old {
+                Some(b) => self.release(b),
+                None => self.file_blocks += 1,
             }
             // Record each block as it is done, so an error later on leaves a
             // file that is short but consistent.
@@ -587,6 +632,7 @@ impl<D: Disk> Fs<D> {
         }
         *size = len;
         let gone = blocks.split_off(len.div_ceil(BLOCK as u64) as usize);
+        self.file_blocks -= gone.len() as u32;
         for b in gone {
             self.release(b);
         }
@@ -617,6 +663,7 @@ impl<D: Disk> Fs<D> {
                 c.remove(&n.name);
             }
             if let Kind::File { blocks, .. } = n.kind {
+                self.file_blocks -= blocks.len() as u32;
                 for b in blocks {
                     self.release(b);
                 }
@@ -676,6 +723,12 @@ impl<D: Disk> Fs<D> {
         if !self.dirty {
             return Ok(());
         }
+        self.save()
+    }
+
+    /// Write a commit whether or not anything has changed.
+    fn save(&mut self) -> Result<(), Error> {
+        self.writable()?;
         let bytes = write_meta(&self.nodes, self.next_id);
         let count = bytes.len().div_ceil(BLOCK);
         if count > MAX_META {
@@ -684,7 +737,7 @@ impl<D: Disk> Fs<D> {
         let mut meta = Vec::with_capacity(count);
         if let Err(e) = self.write_blocks(&bytes, &mut meta) {
             // Nothing refers to these yet, so the disk still holds the last
-            // commit and it is safe to try again later.
+            // commit. If only a write failed, trying again later is safe.
             for b in meta {
                 self.release(b);
             }
@@ -704,11 +757,11 @@ impl<D: Disk> Fs<D> {
             self.failed = true;
             return Err(Error::Io);
         }
-        // The previous commit is history: its blocks can be used again.
-        for b in core::mem::replace(&mut self.meta, s.meta) {
-            self.released.push(b);
-        }
-        for b in core::mem::take(&mut self.released) {
+        // The commit whose superblock this replaced is history. The one before
+        // this is now the fallback.
+        let mut old = core::mem::take(&mut self.released);
+        old.append(&mut core::mem::replace(&mut self.meta, s.meta));
+        for b in core::mem::replace(&mut self.held, old) {
             self.used.set(b, false);
             self.free += 1;
         }
@@ -729,54 +782,111 @@ impl<D: Disk> Fs<D> {
             self.disk.write(b, &buf)?;
         }
         // Everything the new superblock leads to must be there before it is.
-        self.disk.flush()?;
+        // If this fails, the disk may have dropped file contents that it had
+        // already accepted. Trying again would not bring them back, so no later
+        // commit may claim to have saved them.
+        if self.disk.flush().is_err() {
+            self.failed = true;
+            return Err(Error::Io);
+        }
         Ok(())
     }
 
     /// Recompute the block accounting from scratch and compare.
     pub fn check(&self) -> bool {
-        let Some(State { mut used, .. }) = State::build(&self.nodes, self.total) else {
+        let others = self.meta.iter().chain(&self.released).chain(&self.held);
+        let Some(used) = blocks_used(&self.nodes, others, self.total) else {
             return false;
         };
-        for &b in self.meta.iter().chain(&self.released) {
-            if used.get(b) {
-                return false;
-            }
-            used.set(b, true);
-        }
-        let taken: u32 = used.0.iter().map(|w| w.count_ones()).sum();
         used.0 == self.used.0
-            && self.free == self.total - taken
+            && self.free == self.total - used.count()
+            && self.file_blocks as usize == self.nodes.values().map(|n| n.blocks().len()).sum()
             && self.name_bytes == self.nodes.values().map(|n| n.name.len()).sum::<usize>()
     }
 }
 
-/// Block use worked out from the nodes.
-struct State {
-    used: Bits,
-    free: u32,
+/// The blocks taken by the superblocks, the files and `others`. None if one is
+/// out of range or claimed twice.
+fn blocks_used<'a>(
+    nodes: &'a BTreeMap<Id, Node>,
+    others: impl Iterator<Item = &'a u32>,
+    total: u32,
+) -> Option<Bits> {
+    let mut used = Bits::new(total);
+    used.set(0, true);
+    used.set(1, true);
+    for &b in nodes.values().flat_map(|n| n.blocks()).chain(others) {
+        if b >= total || used.get(b) {
+            return None;
+        }
+        used.set(b, true);
+    }
+    Some(used)
 }
 
-impl State {
-    /// None if a block is out of range or claimed twice.
-    fn build(nodes: &BTreeMap<Id, Node>, total: u32) -> Option<State> {
-        let mut used = Bits::new(total);
-        used.set(0, true);
-        used.set(1, true);
-        let mut free = total - 2;
-        for n in nodes.values() {
-            if let Kind::File { blocks, .. } = &n.kind {
-                for &b in blocks {
-                    if b >= total || used.get(b) {
-                        return None;
-                    }
-                    used.set(b, true);
-                    free -= 1;
-                }
+/// What `mount` found.
+struct Loaded {
+    nodes: BTreeMap<Id, Node>,
+    next_id: Id,
+    total: u32,
+    used: Bits,
+    held: Vec<u32>,
+    meta: Vec<u32>,
+    seq: u64,
+    slot: u32,
+    rolled_back: bool,
+}
+
+/// Read and check the commit a superblock describes. None if it is no good.
+fn load<D: Disk>(
+    disk: &mut D,
+    s: &Super,
+) -> Result<Option<(BTreeMap<Id, Node>, Id, Bits)>, IoError> {
+    let Some(bytes) = read_meta(disk, s)? else { return Ok(None) };
+    Ok(parse_meta(&bytes, s.total).and_then(|(nodes, next_id)| {
+        let used = blocks_used(&nodes, s.meta.iter(), s.total)?;
+        Some((nodes, next_id, used))
+    }))
+}
+
+/// The superblock and the metadata block of an empty filesystem.
+fn empty(total: u32) -> [Vec<u8>; 2] {
+    let kind = Kind::Folder(BTreeMap::new());
+    let root = Node { parent: 0, name: String::new(), changed: 0, kind };
+    let mut meta = write_meta(&BTreeMap::from([(ROOT, root)]), ROOT + 1);
+    let s = Super {
+        seq: 1,
+        total,
+        len: meta.len() as u32,
+        crc: crc32(&meta),
+        meta: alloc::vec![EMPTY_META],
+    };
+    meta.resize(BLOCK, 0);
+    [s.encode(), meta]
+}
+
+/// Whether the disk holds nothing but zeroes, apart from what `format` leaves
+/// when the power fails during it. Every block we could ever write is checked,
+/// and the end of a larger disk, where other systems keep things too.
+fn never_used<D: Disk>(disk: &mut D) -> Result<bool, IoError> {
+    let blocks = disk.blocks();
+    let [superblock, meta] = empty(blocks.min(MAX_BLOCKS));
+    let mut block = alloc::vec![0; BLOCK];
+    for b in (0..blocks.min(MAX_BLOCKS)).chain(MAX_BLOCKS.max(blocks.saturating_sub(256))..blocks) {
+        disk.read(b, &mut block)?;
+        let ours = match b {
+            0 => Some(&superblock),
+            EMPTY_META => Some(&meta),
+            _ => None,
+        };
+        for (i, sector) in block.chunks(512).enumerate() {
+            let zero = sector.iter().all(|&x| x == 0);
+            if !zero && !ours.is_some_and(|o| o[i * 512..(i + 1) * 512] == *sector) {
+                return Ok(false);
             }
         }
-        Some(State { used, free })
     }
+    Ok(true)
 }
 
 // --- on disk ----------------------------------------------------------------
@@ -870,8 +980,8 @@ fn write_meta(nodes: &BTreeMap<Id, Node>, next_id: Id) -> Vec<u8> {
 }
 
 /// Decode metadata and check that it describes a proper tree. Which blocks are
-/// used is checked separately, by `State::build`.
-fn parse_meta(b: &[u8]) -> Option<(BTreeMap<Id, Node>, Id)> {
+/// used is checked separately, by `blocks_used`.
+fn parse_meta(b: &[u8], total: u32) -> Option<(BTreeMap<Id, Node>, Id)> {
     let mut r = Reader(b);
     if r.u64()? != META_MAGIC {
         return None;
@@ -882,6 +992,9 @@ fn parse_meta(b: &[u8]) -> Option<(BTreeMap<Id, Node>, Id)> {
         return None;
     }
     let mut nodes = BTreeMap::new();
+    // Counted over all files, so that a small image claiming the same blocks
+    // many times over cannot use up memory.
+    let mut left = total;
     for _ in 0..count {
         let (id, parent, changed) = (r.u64()?, r.u64()?, r.u64()?);
         let folder = match r.take(1)?[0] {
@@ -906,9 +1019,10 @@ fn parse_meta(b: &[u8]) -> Option<(BTreeMap<Id, Node>, Id)> {
             for _ in 0..runs {
                 let (first, n) = (r.u32()?, r.u32()?);
                 let end = first.checked_add(n)?;
-                if n == 0 || end > MAX_BLOCKS || blocks.len() + n as usize > MAX_BLOCKS as usize {
+                if n == 0 || end > total {
                     return None;
                 }
+                left = left.checked_sub(n)?;
                 blocks.extend(first..end);
             }
             if size.div_ceil(BLOCK as u64) != blocks.len() as u64 {

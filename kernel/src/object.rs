@@ -20,7 +20,8 @@ const DEPTH: usize = 16;
 /// Memory those messages may take. With the limits below, all the messages in
 /// the system fit in well under the kernel's heap.
 const DEPTH_BYTES: usize = 4096;
-/// Channels in the whole system, and those created by any one process.
+/// Channels in the whole system, and those created by any one program together
+/// with everything it started.
 const MAX_CHANNELS: usize = 1024;
 const MAX_CHANNELS_EACH: usize = 128;
 
@@ -162,15 +163,15 @@ pub fn channels() -> usize {
 
 /// Create a channel, charged to `account` until both ends are gone.
 pub fn channel(account: &Arc<AtomicUsize>) -> Result<(Handle, Handle), Error> {
-    // Only the process itself adds to its account, so this cannot race.
-    if account.load(Ordering::Relaxed) >= MAX_CHANNELS_EACH {
+    if account.fetch_add(1, Ordering::Relaxed) >= MAX_CHANNELS_EACH {
+        account.fetch_sub(1, Ordering::Relaxed);
         return Err(Error::Limit);
     }
     if CHANNELS.fetch_add(1, Ordering::Relaxed) >= MAX_CHANNELS {
         CHANNELS.fetch_sub(1, Ordering::Relaxed);
+        account.fetch_sub(1, Ordering::Relaxed);
         return Err(Error::Limit);
     }
-    account.fetch_add(1, Ordering::Relaxed);
     let side = || Side { inbox: VecDeque::new(), bytes: 0, waiter: None, open: true };
     let channel =
         Arc::new(Channel { sides: Lock::new([side(), side()]), account: account.clone() });

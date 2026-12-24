@@ -87,8 +87,9 @@ exhaustion. The pilot plan and design decisions are in `docs/DESIGN.md`.
   COM1 and stops. The same fault in a program only ends that program.
 - **Files go through `files::with`**, which waits its turn for a `Mutex`. Never
   call it while holding a `Lock`, or from an interrupt handler.
-- **The filesystem never overwrites committed blocks**, and never formats a disk
-  that is not blank. Test changes to `fs/` on the host first:
+- **The filesystem never overwrites the last two commits**, and never formats a
+  disk with anything on it. After a failed flush it refuses to write until it is
+  mounted again: retrying would report lost data as saved. Test changes to `fs/` on the host first:
   `cargo test --release -p vos-fs --target aarch64-apple-darwin`.
 - **Never follow a user pointer.** Go through `Process::read` and `write`, which
   check it. Everything in `syscall.rs` is untrusted input.

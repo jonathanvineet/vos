@@ -249,6 +249,61 @@ fn all_handles() -> alloc::vec::Vec<object::Handle> {
     [Console, Spawner, Folder(vos_fs::ROOT)].map(object::Handle::new).into()
 }
 
+/// However greedy other programs are, using files must not take long. This thread
+/// is HIGH, as the desktop will be.
+#[cfg(feature = "user-suite")]
+fn files_stay_prompt() -> Result<(), &'static str> {
+    const MIB: usize = 1 << 20;
+    let mut data = alloc::vec![7u8; 16 * 1024];
+    let id = files::with(|fs| {
+        let id = fs.create(vos_fs::ROOT, "big", false, 0)?;
+        for i in 0..MIB / data.len() {
+            fs.write(id, (i * data.len()) as u64, &data, 0)?;
+        }
+        Ok(id)
+    })
+    .map_err(|_| "write")?;
+    let start = |arg: &[u8]| process::spawn("helper", arg, all_handles(), None).map_err(|_| "spawn");
+
+    // A NORMAL thread reads 1 MiB beside a busy loop.
+    static TOOK: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+    extern "C" fn reader(id: usize) {
+        let mut data = alloc::vec![0u8; 16 * 1024];
+        let begin = time::micros();
+        for i in 0..MIB / data.len() {
+            let _ = files::with(|fs| fs.read(id as u64, (i * data.len()) as u64, &mut data));
+        }
+        TOOK.store(time::micros() - begin, core::sync::atomic::Ordering::Relaxed);
+    }
+    let busy = start(b"spin")?;
+    sched::join(sched::spawn(sched::NORMAL, reader, id as usize));
+    let took = TOOK.load(core::sync::atomic::Ordering::Relaxed) / 1000;
+
+    // Then three programs that do nothing but read join it.
+    let greedy = [start(b"read")?, start(b"read")?, start(b"read")?];
+    sched::sleep_ms(300);
+    let (mut worst, mut n) = (0, 0);
+    let end = time::micros() + 3_000_000;
+    while time::micros() < end {
+        let begin = time::micros();
+        files::with(|fs| fs.read(id, 0, &mut data[..100])).map_err(|_| "read")?;
+        worst = worst.max(time::micros() - begin);
+        n += 1;
+        sched::sleep_ms(16);
+    }
+    log!("suite: 1 MiB beside a busy loop {} ms; {} reads beside greedy programs, slowest {} ms", took, n, worst / 1000);
+    for p in greedy.iter().chain([&busy]) {
+        p.kill();
+        p.wait(time::micros() + 5_000_000).map_err(|_| "could not be killed")?;
+    }
+    files::with(|fs| fs.remove(vos_fs::ROOT, "big", 0)).map_err(|_| "remove")?;
+    match (took, worst) {
+        (1000.., _) => Err("slow beside a busy loop"),
+        (_, 250_000..) => Err("kept waiting by greedy programs"),
+        _ => Ok(()),
+    }
+}
+
 /// Run the first program and see that it, and the isolation it checks, work.
 fn check_user_mode() -> bool {
     let run = |name: &str| {
@@ -283,6 +338,9 @@ fn check_user_mode() -> bool {
         let kept = (start - after.0) / 256;
         log!("suite: all processes and channels gone: {}, heap kept {} MiB", clean, kept);
         let ok = first == Ok(0) && second == Ok(0) && before == after && clean && kept < 16;
+        let prompt = files_stay_prompt();
+        log!("suite: files under load: {:?}", prompt);
+        let ok = ok && prompt.is_ok() && settled();
         log!("suite: {}", if ok { "passed" } else { "FAILED" });
     }
 
