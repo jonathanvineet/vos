@@ -23,6 +23,8 @@ const CALIBRATE_TICKS: u64 = 59_659; // ~50 ms
 
 static BASE_TSC: AtomicU64 = AtomicU64::new(0);
 static TSC_HZ: AtomicU64 = AtomicU64::new(1_000_000_000);
+/// Seconds since 1970 when `micros` was zero.
+static WALL_BASE: AtomicU64 = AtomicU64::new(0);
 static TICKS: AtomicU64 = AtomicU64::new(0);
 
 #[inline]
@@ -74,9 +76,11 @@ pub unsafe fn init() {
     }
     BASE_TSC.store(end, Ordering::Relaxed);
 
+    WALL_BASE.store(read_calendar().unwrap_or(0), Ordering::Relaxed);
+
     set_divisor((PIT_HZ / TICK_HZ) as u16);
     pic::unmask(PIT_IRQ);
-    log!("time: TSC at {} MHz, {} ticks per second", hz / 1_000_000, TICK_HZ);
+    log!("time: TSC at {} MHz, {} ticks per second, wall clock {}", hz / 1_000_000, TICK_HZ, wall());
 }
 
 /// Handle a timer interrupt.
@@ -96,6 +100,54 @@ pub fn micros() -> u64 {
     let d = rdtsc() - BASE_TSC.load(Ordering::Relaxed);
     // Split so the multiplication cannot overflow.
     d / hz * 1_000_000 + d % hz * 1_000_000 / hz
+}
+
+/// Seconds since 1970, by the battery-backed clock, which is taken to be UTC.
+pub fn wall() -> u64 {
+    WALL_BASE.load(Ordering::Relaxed) + micros() / 1_000_000
+}
+
+/// Read the battery-backed clock. None if it makes no sense.
+unsafe fn read_calendar() -> Option<u64> {
+    unsafe fn cmos(register: u8) -> u8 {
+        outb(0x70, 0x80 | register);
+        inb(0x71)
+    }
+    unsafe fn once() -> [u8; 6] {
+        // Not while it is changing. Bounded, in case there is no clock.
+        for _ in 0..100_000 {
+            if cmos(0x0a) & 0x80 == 0 {
+                break;
+            }
+        }
+        [0, 2, 4, 7, 8, 9].map(|r| cmos(r))
+    }
+    let mut now = once();
+    for _ in 0..10 {
+        let again = once();
+        if again == now {
+            break;
+        }
+        now = again;
+    }
+    let format = cmos(0x0b);
+    let pm = now[2] & 0x80 != 0;
+    now[2] &= 0x7f;
+    if format & 4 == 0 {
+        now = now.map(|v| (v >> 4) * 10 + (v & 15)); // binary coded decimal
+    }
+    let [s, m, mut h, day, month, year] = now.map(u64::from);
+    if format & 2 == 0 {
+        h = h % 12 + if pm { 12 } else { 0 };
+    }
+    if s > 59 || m > 59 || h > 23 || !(1..=31).contains(&day) || !(1..=12).contains(&month) || year > 99 {
+        return None;
+    }
+    // Days since 1970, counting years from March so leap days come last.
+    let y = 2000 + year - (month <= 2) as u64;
+    let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let days = y * 365 + y / 4 - y / 100 + y / 400 + of_year - 719_468;
+    Some(days * 86_400 + h * 3600 + m * 60 + s)
 }
 
 /// Seconds since `init`, for animation. Loses precision after a few hours.

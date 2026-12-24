@@ -1,7 +1,7 @@
 //! System calls, as safe functions where they can be.
 
 use core::arch::asm;
-use vos_abi::{call, Error, SpawnArgs, NO_HANDLE};
+use vos_abi::{call, mode, Entry, Error, SpawnArgs, Stat, MAX_IO, NO_HANDLE};
 
 pub type Result<T> = core::result::Result<T, Error>;
 
@@ -121,4 +121,85 @@ pub fn recv(channel: Handle, buf: &mut [u8], timeout: u64) -> Result<(usize, Opt
         timeout,
     )?;
     Ok((n as usize, (h != NO_HANDLE).then_some(Handle(h))))
+}
+
+// --- files. A folder handle reaches everything below it and nothing else. ----
+
+fn open_as(folder: Handle, path: &str, how: u64) -> Result<Handle> {
+    call5(call::OPEN, folder.0 as u64, path.as_ptr() as u64, path.len() as u64, how, 0)
+        .map(|h| Handle(h as u32))
+}
+
+/// Open a file or folder that exists.
+pub fn open(folder: Handle, path: &str) -> Result<Handle> {
+    open_as(folder, path, mode::EXISTING)
+}
+
+/// Open a file, creating it if it is not there.
+pub fn create(folder: Handle, path: &str) -> Result<Handle> {
+    open_as(folder, path, mode::CREATE)
+}
+
+pub fn new_folder(folder: Handle, path: &str) -> Result<Handle> {
+    open_as(folder, path, mode::NEW_FOLDER)
+}
+
+/// Read up to `MAX_IO` bytes. Zero means the end.
+pub fn read(file: Handle, offset: u64, out: &mut [u8]) -> Result<usize> {
+    call5(call::READ, file.0 as u64, out.as_mut_ptr() as u64, out.len() as u64, offset, 0)
+        .map(|n| n as usize)
+}
+
+/// Write all of `data`. Large writes are done in parts.
+pub fn write_at(file: Handle, mut offset: u64, data: &[u8]) -> Result<()> {
+    for part in data.chunks(MAX_IO) {
+        call5(call::WRITE_AT, file.0 as u64, part.as_ptr() as u64, part.len() as u64, offset, 0)?;
+        offset += part.len() as u64;
+    }
+    Ok(())
+}
+
+pub fn truncate(file: Handle, len: u64) -> Result<()> {
+    call5(call::TRUNCATE, file.0 as u64, len, 0, 0, 0).map(drop)
+}
+
+pub fn stat(h: Handle) -> Result<Stat> {
+    let mut s = Stat::default();
+    call5(call::STAT, h.0 as u64, &mut s as *mut Stat as u64, 0, 0, 0)?;
+    Ok(s)
+}
+
+/// The entry after `entry`, by name. Start with `first_entry()`.
+pub fn next(folder: Handle, entry: &mut Entry) -> Result<bool> {
+    call5(call::NEXT, folder.0 as u64, entry as *mut Entry as u64, 0, 0, 0).map(|n| n != 0)
+}
+
+pub fn first_entry() -> Entry {
+    Entry { stat: Stat::default(), name_len: 0, name: [0; vos_abi::MAX_NAME] }
+}
+
+pub fn entry_name(e: &Entry) -> &str {
+    core::str::from_utf8(&e.name[..e.name_len as usize]).unwrap_or("?")
+}
+
+pub fn remove(folder: Handle, path: &str) -> Result<()> {
+    call5(call::REMOVE, folder.0 as u64, path.as_ptr() as u64, path.len() as u64, 0, 0).map(drop)
+}
+
+/// Move or rename. A file at `new` is replaced in one step.
+pub fn rename(folder: Handle, old: &str, new: &str) -> Result<()> {
+    let (o, n) = (old.as_bytes(), new.as_bytes());
+    let folder = folder.0 as u64;
+    call5(call::RENAME, folder, o.as_ptr() as u64, o.len() as u64, n.as_ptr() as u64, n.len() as u64)
+        .map(drop)
+}
+
+/// Returns once every change so far would survive a power cut.
+pub fn sync() -> Result<()> {
+    call5(call::SYNC, 0, 0, 0, 0, 0).map(drop)
+}
+
+/// Seconds since 1970.
+pub fn time() -> u64 {
+    call5(call::TIME, 0, 0, 0, 0, 0).unwrap_or(0)
 }

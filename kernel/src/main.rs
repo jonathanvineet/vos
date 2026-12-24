@@ -10,9 +10,11 @@
 extern crate alloc;
 
 mod art;
+mod block;
 mod canvas;
 mod elf;
 mod emblem;
+mod files;
 mod font;
 mod gdt;
 mod glyphs;
@@ -22,6 +24,7 @@ mod limine;
 mod mathx;
 mod mem;
 mod object;
+mod pci;
 mod pic;
 mod process;
 mod raster;
@@ -166,8 +169,12 @@ extern "C" fn start() -> ! {
     };
     log!("threads: self-test {}", if threads_ok { "passed" } else { "FAILED" });
 
+    files::init();
     let user_ok = check_user_mode();
     log!("user: isolation test {}", if user_ok { "passed" } else { "FAILED" });
+
+    #[cfg(feature = "keeper")]
+    process::spawn("keeper", b"", all_handles(), None).expect("starting the keeper");
 
     canvas::clear_display(fb);
 
@@ -236,11 +243,16 @@ extern "C" fn start() -> ! {
     }
 }
 
+/// Everything there is to give: for programs the kernel starts itself.
+fn all_handles() -> alloc::vec::Vec<object::Handle> {
+    use object::Object::*;
+    [Console, Spawner, Folder(vos_fs::ROOT)].map(object::Handle::new).into()
+}
+
 /// Run the first program and see that it, and the isolation it checks, work.
 fn check_user_mode() -> bool {
     let run = |name: &str| {
-        let handles = [object::Object::Console, object::Object::Spawner].map(object::Handle::new);
-        let p = process::spawn(name, b"", handles.into(), None)?;
+        let p = process::spawn(name, b"", all_handles(), None)?;
         p.wait(time::micros() + 180_000_000)
     };
 
@@ -254,6 +266,7 @@ fn check_user_mode() -> bool {
             }
             sched::sleep_ms(20); // let the last ones get off their stacks
             sched::tidy();
+            let _ = files::with(|fs| fs.commit());
             process::live() == 0 && object::channels() == 0
         };
         // Twice: whatever the second run uses beyond the first has leaked.

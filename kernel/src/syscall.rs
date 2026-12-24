@@ -3,13 +3,16 @@
 use crate::io::wrmsr;
 use crate::object::{self, Endpoint, Handle, Message, Object};
 use crate::process::{self, Process};
-use crate::{gdt, sched, time};
+use crate::{files, gdt, sched, time};
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::arch::naked_asm;
 use core::sync::atomic::AtomicU64;
-use vos_abi::{call, right, Error, SpawnArgs, MAX_ARG, MAX_HANDLES, MAX_MESSAGE, NO_HANDLE, STATUS_KILLED};
+use vos_abi::{
+    call, mode, right, Entry, Error, SpawnArgs, Stat, MAX_ARG, MAX_HANDLES, MAX_IO, MAX_MESSAGE,
+    MAX_PATH, NO_HANDLE, STATUS_KILLED,
+};
 
 const IA32_STAR: u32 = 0xc000_0081;
 const IA32_LSTAR: u32 = 0xc000_0082;
@@ -125,6 +128,34 @@ fn run(p: &Process, n: u64, [a, b, c, d, e]: [u64; 5]) -> Result<u64, Error> {
         call::CHANNEL => channel(p, a),
         call::SEND => send(p, a, b, c, d),
         call::RECV => recv(p, a, b, c, d, e),
+        call::OPEN => open(p, a, b, c, d),
+        call::READ => read(p, a, b, c, d),
+        call::WRITE_AT => write_at(p, a, b, c, d),
+        call::TRUNCATE => {
+            let (id, now) = (find_file(p, a, right::WRITE)?, time::wall());
+            files::with(|fs| fs.truncate(id, b, now)).map(|_| 0)
+        }
+        call::STAT => {
+            let id = match p.handles.lock().get(handle(a)?, right::READ)?.object {
+                Object::File(id) | Object::Folder(id) => id,
+                _ => return Err(Error::BadHandle),
+            };
+            let s = files::with(|fs| fs.stat(id))?;
+            p.write(b, bytes_of(&stat(s))).map(|_| 0)
+        }
+        call::NEXT => next(p, a, b),
+        call::REMOVE => {
+            let folder = find_folder(p, a, right::WRITE)?;
+            let path = path(p, b, c)?;
+            files::with(|fs| fs.remove(folder, &path, time::wall())).map(|_| 0)
+        }
+        call::RENAME => {
+            let folder = find_folder(p, a, right::WRITE)?;
+            let (old, new) = (path(p, b, c)?, path(p, d, e)?);
+            files::with(|fs| fs.rename(folder, &old, &new, time::wall())).map(|_| 0)
+        }
+        call::SYNC => files::with(|fs| fs.commit()).map(|_| 0),
+        call::TIME => Ok(time::wall()),
         _ => Err(Error::BadCall),
     }
 }
@@ -270,4 +301,101 @@ fn recv(p: &Process, h: u64, at: u64, cap: u64, out_handle: u64, timeout: u64) -
         p.write(out_handle, &n.to_le_bytes())?;
     }
     Ok(len)
+}
+
+// --- files ------------------------------------------------------------------
+
+fn find_file(p: &Process, h: u64, need: u32) -> Result<vos_fs::Id, Error> {
+    match p.handles.lock().get(handle(h)?, need)?.object {
+        Object::File(id) => Ok(id),
+        _ => Err(Error::BadHandle),
+    }
+}
+
+fn find_folder(p: &Process, h: u64, need: u32) -> Result<vos_fs::Id, Error> {
+    match p.handles.lock().get(handle(h)?, need)?.object {
+        Object::Folder(id) => Ok(id),
+        _ => Err(Error::BadHandle),
+    }
+}
+
+fn path(p: &Process, at: u64, len: u64) -> Result<String, Error> {
+    String::from_utf8(copy_in(p, at, len, MAX_PATH)?).map_err(|_| Error::BadName)
+}
+
+/// The bytes of one of the plain structures shared with programs, none of which
+/// has padding.
+fn bytes_of<T: Copy>(v: &T) -> &[u8] {
+    unsafe { core::slice::from_raw_parts(v as *const T as *const u8, size_of::<T>()) }
+}
+
+fn stat(s: vos_fs::Stat) -> Stat {
+    Stat { size: s.size, changed: s.changed, folder: s.folder as u32, zero: 0 }
+}
+
+fn open(p: &Process, h: u64, at: u64, len: u64, how: u64) -> Result<u64, Error> {
+    let need = match how {
+        mode::EXISTING => 0,
+        mode::CREATE | mode::NEW_FOLDER => right::WRITE,
+        _ => return Err(Error::BadArgument),
+    };
+    let folder = find_folder(p, h, need)?;
+    let rights = p.handles.lock().get(handle(h)?, 0)?.rights;
+    let path = path(p, at, len)?;
+    // Before creating anything there would be no way to reach.
+    if !p.handles.lock().has_room(1) {
+        return Err(Error::Limit);
+    }
+    let s = files::with(|fs| {
+        let found = if how == mode::NEW_FOLDER {
+            fs.create(folder, &path, true, time::wall())?
+        } else {
+            match fs.find(folder, &path) {
+                Err(vos_fs::Error::NotFound) if how == mode::CREATE => {
+                    fs.create(folder, &path, false, time::wall())?
+                }
+                other => other?,
+            }
+        };
+        fs.stat(found)
+    })?;
+    let object = if s.folder { Object::Folder(s.id) } else { Object::File(s.id) };
+    let mut new = Handle::new(object);
+    new.rights &= rights;
+    p.handles.lock().insert(new).map(u64::from)
+}
+
+fn read(p: &Process, h: u64, at: u64, len: u64, offset: u64) -> Result<u64, Error> {
+    let id = find_file(p, h, right::READ)?;
+    // Only as much as there is, so a small read does not cost a large buffer.
+    let size = files::with(|fs| fs.stat(id))?.size;
+    let len = len.min(MAX_IO as u64).min(size.saturating_sub(offset));
+    let mut data = alloc::vec![0; len as usize];
+    let n = files::with(|fs| fs.read(id, offset, &mut data))?;
+    p.write(at, &data[..n])?;
+    Ok(n as u64)
+}
+
+fn write_at(p: &Process, h: u64, at: u64, len: u64, offset: u64) -> Result<u64, Error> {
+    let id = find_file(p, h, right::WRITE)?;
+    let data = copy_in(p, at, len, MAX_IO)?;
+    files::with(|fs| fs.write(id, offset, &data, time::wall()))?;
+    Ok(len)
+}
+
+fn next(p: &Process, h: u64, at: u64) -> Result<u64, Error> {
+    let folder = find_folder(p, h, right::READ)?;
+    let raw = copy_in(p, at, size_of::<Entry>() as u64, size_of::<Entry>())?;
+    // Plain integers, so any bytes are valid.
+    let mut entry: Entry = unsafe { core::ptr::read_unaligned(raw.as_ptr() as *const _) };
+    let after = entry.name.get(..entry.name_len as usize).ok_or(Error::BadArgument)?;
+    let after = String::from(core::str::from_utf8(after).map_err(|_| Error::BadArgument)?);
+    let found = files::with(|fs| {
+        Ok(fs.next(folder, &after)?.map(|(name, s)| (String::from(name), s)))
+    })?;
+    let Some((name, s)) = found else { return Ok(0) };
+    entry = Entry { stat: stat(s), name_len: name.len() as u32, name: [0; vos_abi::MAX_NAME] };
+    entry.name[..name.len()].copy_from_slice(name.as_bytes());
+    p.write(at, bytes_of(&entry))?;
+    Ok(1)
 }

@@ -12,6 +12,7 @@ use vos_abi::{call, MAX_HANDLES, MAX_MESSAGE};
 vos::main!(main);
 
 const SPAWNER: Handle = Handle(1);
+const ROOT: Handle = Handle(2);
 const SECOND: u64 = 1_000_000;
 
 type Test = Result<(), &'static str>;
@@ -25,7 +26,7 @@ macro_rules! ensure {
 }
 
 fn main(_: usize, _: &[u8]) -> u32 {
-    let tests: [(&str, fn() -> Test); 16] = [
+    let tests: [(&str, fn() -> Test); 17] = [
         ("faults", faults),
         ("bad calls", bad_calls),
         ("rights", rights),
@@ -42,6 +43,7 @@ fn main(_: usize, _: &[u8]) -> u32 {
         ("orphans", orphans),
         ("exhaustion", exhaustion),
         ("chaos", chaos),
+        ("files", files),
     ];
     let mut failed = 0;
     for (name, test) in tests {
@@ -331,7 +333,7 @@ fn limits() -> Test {
     while let Ok(h) = sys::dup(CONSOLE, u32::MAX) {
         held.push(h);
     }
-    ensure!(held.len() == MAX_HANDLES - 2);
+    ensure!(held.len() == MAX_HANDLES - 3);
     ensure!(sys::channel() == Err(Error::Limit));
     ensure!(sys::spawn(SPAWNER, "helper", b"", &[]) == Err(Error::Limit));
     for h in held {
@@ -468,6 +470,76 @@ fn chaos() -> Test {
             }
             ensure!(sys::close(k) == Ok(()));
         }
+    }
+    Ok(())
+}
+
+fn files() -> Test {
+    let dir = sys::new_folder(ROOT, "suite").map_err(|_| "new folder")?;
+    ensure!(sys::new_folder(ROOT, "suite") == Err(Error::Exists));
+    ensure!(sys::open(dir, "a") == Err(Error::NotFound));
+    let a = sys::create(dir, "a").map_err(|_| "create")?;
+
+    // Large enough to cross blocks and calls.
+    let data: Vec<u8> = (0..300_000u32).map(|i| (i * 7 >> 3) as u8).collect();
+    ensure!(sys::write_at(a, 0, &data) == Ok(()));
+    ensure!(sys::write_at(a, 300_001, b"x") == Err(Error::BadArgument));
+    let mut back = alloc::vec![0; 300_000];
+    let mut n = 0;
+    while n < back.len() {
+        match sys::read(a, n as u64, &mut back[n..]) {
+            Ok(0) | Err(_) => return Err("read"),
+            Ok(got) => n += got,
+        }
+    }
+    ensure!(back == data);
+    ensure!(sys::read(a, 300_000, &mut back) == Ok(0));
+    ensure!(sys::read(a, u64::MAX, &mut back) == Ok(0));
+    ensure!(sys::truncate(a, 5) == Ok(()));
+    let s = sys::stat(a).map_err(|_| "stat")?;
+    ensure!(s.size == 5 && s.folder == 0);
+    // The clock is past 2025, and the file was changed just now.
+    ensure!(s.changed > 1_735_689_600 && sys::time() - s.changed < 60);
+
+    // Listing, in order.
+    for name in ["c", "b", "d"] {
+        ensure!(sys::create(dir, name).and_then(sys::close) == Ok(()));
+    }
+    let (mut e, mut names) = (sys::first_entry(), alloc::string::String::new());
+    while sys::next(dir, &mut e).map_err(|_| "next")? {
+        names += sys::entry_name(&e);
+    }
+    ensure!(names == "abcd");
+    ensure!(sys::rename(dir, "a", "d") == Ok(())); // replaces it
+    ensure!(sys::open(dir, "a") == Err(Error::NotFound));
+    ensure!(sys::stat(a).map(|s| s.size) == Ok(5)); // same file, new name
+
+    // A folder is a boundary.
+    for path in ["..", "../home", "x/../../home", "/../home"] {
+        ensure!(sys::open(dir, path) == Err(Error::BadName));
+    }
+    ensure!(sys::open(dir, "/home") == Err(Error::NotFound));
+    let look = sys::dup(dir, right::READ).map_err(|_| "dup")?;
+    ensure!(sys::create(look, "new") == Err(Error::Denied));
+    ensure!(sys::remove(look, "d") == Err(Error::Denied));
+    ensure!(sys::rename(look, "d", "e") == Err(Error::Denied));
+    let d = sys::open(look, "d").map_err(|_| "open")?;
+    ensure!(sys::write_at(d, 0, b"x") == Err(Error::Denied));
+    ensure!(sys::truncate(d, 0) == Err(Error::Denied));
+    ensure!(sys::dup(d, right::WRITE) == Err(Error::Denied));
+    ensure!(sys::read(d, 0, &mut back) == Ok(5));
+
+    // A file that is gone stays gone for whoever still has it open.
+    ensure!(sys::remove(ROOT, "suite") == Err(Error::NotEmpty));
+    for name in ["b", "c", "d"] {
+        ensure!(sys::remove(dir, name) == Ok(()));
+    }
+    ensure!(sys::read(d, 0, &mut back) == Err(Error::NotFound));
+    ensure!(sys::remove(ROOT, "suite") == Ok(()));
+    ensure!(sys::create(dir, "ghost") == Err(Error::NotFound));
+    ensure!(sys::sync() == Ok(()));
+    for h in [dir, a, look, d] {
+        ensure!(sys::close(h) == Ok(()));
     }
     Ok(())
 }

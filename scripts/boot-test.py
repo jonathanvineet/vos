@@ -9,6 +9,7 @@ on a reset or early exit, or as soon as a panic, an exception or a FAILED line
 appears that was not expected.
 """
 import argparse
+import os
 import pathlib
 import shutil
 import signal
@@ -31,6 +32,7 @@ def main():
     ap.add_argument("--uefi", action="store_true")
     ap.add_argument("--shot", help="save a PNG of the screen at the end (macOS)")
     ap.add_argument("--timeout", type=float, default=60)
+    ap.add_argument("--disk", help="attach this raw image; created blank, 64 MB, if missing")
     ap.add_argument("--cpu", help="QEMU CPU model, for example max")
     ap.add_argument("--mem", default="256", help="guest RAM in MB")
     a = ap.parse_args()
@@ -42,6 +44,12 @@ def main():
            "-cdrom", str(ROOT / "build/vos.iso"), "-vga", "std",
            "-display", "none", "-no-reboot", "-monitor", "stdio",
            "-serial", f"file:{serial}"]
+    if a.disk:
+        if not os.path.exists(a.disk):
+            with open(a.disk, "wb") as f:
+                f.truncate(64 << 20)
+        cmd += ["-drive", f"file={a.disk},if=none,id=d0,format=raw,cache=writeback",
+                "-device", "virtio-blk-pci,drive=d0"]
     if a.cpu:
         cmd += ["-cpu", a.cpu]
     if a.uefi:

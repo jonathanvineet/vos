@@ -39,17 +39,35 @@ fault() {
     fi
 }
 
+PATH="$PATH:/opt/homebrew/opt/rustup/bin"
+if cargo test --release -p vos-fs --target "$(rustc -vV | sed -n 's/^host: //p')" >build/test-fs.log 2>&1; then
+    echo "ok    filesystem  $(grep -E 'test result: ok. [1-9]' build/test-fs.log)"
+else
+    echo "FAIL  filesystem"; tail -20 build/test-fs.log; failed=1
+fi
+
 fault fault-page   --expect 'EXCEPTION 14 (page fault)' --expect 'unmapped page, read'
 fault fault-write  --expect 'EXCEPTION 14 (page fault)' --expect 'protection violation, write'
 fault fault-double --expect 'EXCEPTION 8 (double fault)'
 fault fault-stack  --expect 'EXCEPTION 8 (double fault)' --expect 'last bad address 0xffffd000'
 
 if build user-suite; then
-    check user --timeout 400 --expect 'suite: passed' --expect 'isolation test passed'
+    rm -f build/test-disk.img
+    check user --disk build/test-disk.img --timeout 400 --expect 'suite: passed' --expect 'isolation test passed'
     # Again on a CPU with SMEP, SMAP and UMIP.
     check user-max --cpu max --timeout 400 --expect 'suite: passed' --expect 'isolation test passed'
 else
     echo "FAIL  user (build)"; failed=1
+fi
+
+if build keeper; then
+    if ./scripts/power-cut-test.sh >build/test-power.log 2>&1; then
+        echo "ok    power-cut  $(tail -1 build/test-power.log)"
+    else
+        echo "FAIL  power-cut"; sed 's/^/      /' build/test-power.log; failed=1
+    fi
+else
+    echo "FAIL  power-cut (build)"; failed=1
 fi
 
 if build input-log; then
@@ -69,12 +87,15 @@ fi
 
 # Last, so build/vos.iso is left as the normal image.
 if build ""; then
-    OK=(--expect 'exception test passed' --expect 'self-test passed'
-        --expect 'keyboard ready, mouse ready' --expect 'tick test passed'
-        --expect 'threads: self-test passed'
-        --expect 'user: isolation test passed' --expect 'boot: sequence complete')
-    check bios "${OK[@]}" --shot build/boot.png
-    check uefi --uefi "${OK[@]}" --shot build/boot-uefi.png
+    EARLY=(--expect 'exception test passed' --expect 'self-test passed'
+           --expect 'keyboard ready, mouse ready' --expect 'tick test passed'
+           --expect 'threads: self-test passed')
+    LATE=(--expect 'user: isolation test passed' --expect 'boot: sequence complete')
+    rm -f build/test-disk.img
+    check bios --disk build/test-disk.img "${EARLY[@]}" \
+        --expect 'blank disk, formatting' "${LATE[@]}" --shot build/boot.png
+    rm -f build/test-disk.img
+    check uefi --uefi "${EARLY[@]}" --expect 'IN MEMORY ONLY' "${LATE[@]}" --shot build/boot-uefi.png
 else
     echo "FAIL  build"; failed=1
 fi

@@ -6,7 +6,7 @@
 
 use crate::canvas::Shared;
 use crate::gdt::{self, TablePtr};
-use crate::{input, log, pic, process, sched, time};
+use crate::{block, input, log, pic, process, sched, time};
 use core::arch::{asm, global_asm};
 use core::cell::UnsafeCell;
 use core::mem::size_of;
@@ -196,7 +196,7 @@ extern "C" fn trap_entry(f: &mut Frame) {
         match irq {
             0 => time::interrupt(),
             1 | 12 => input::interrupt(),
-            _ => {}
+            _ => block::interrupt(irq),
         }
         pic::done(irq);
         if irq == 0 {

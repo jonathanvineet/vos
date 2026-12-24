@@ -102,7 +102,7 @@ fn fuzz(seed: u8) -> u32 {
         x
     };
     for _ in 0..30_000 {
-        let n = rand() % 14;
+        let n = rand() % (vos_abi::call::COUNT + 1);
         if n == vos_abi::call::EXIT || n == vos_abi::call::SLEEP {
             continue;
         }
@@ -111,7 +111,9 @@ fn fuzz(seed: u8) -> u32 {
             1 => u64::MAX,
             2 => rand(),
             3 => 0xffff_8000_0000_0000 + rand() % 0x1000_0000,
-            4 => 0x7fff_0000_0000 - rand() % 0x2000,
+            // Around the end of user memory, but above our own stack: a result
+            // written there would only show that we can crash ourselves.
+            4 => 0x7fff_0000_0000 - rand() % 1000,
             5 => 1 << (rand() % 64),
             6 | 7 => scratch + rand() % 4096,
             _ => rand() % 72,

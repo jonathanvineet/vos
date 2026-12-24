@@ -10,7 +10,8 @@ against it.
 Phase 1: a bootable hybrid BIOS/UEFI ISO that loads a bare-metal `no_std` Rust
 kernel and plays the Gotham boot splash on the framebuffer. The kernel manages
 its own memory, handles the timer, keyboard and mouse, runs preemptive threads,
-and runs isolated programs in user mode. No filesystem, desktop or AI yet.
+runs isolated programs in user mode, and keeps files on a virtio disk. No
+desktop or AI yet.
 
 ## Layout
 
@@ -31,6 +32,9 @@ kernel/src/
   object.rs    kernel objects, handles with rights, channels
   syscall.rs   system call entry and every call
   elf.rs       program loader
+  files.rs     the mounted filesystem and its saver thread
+  block.rs     virtio disk driver
+  pci.rs       finding devices
   models.rs    GENERATED 3D meshes — see tools/gen_models.py
   pic.rs       interrupt controllers
   input.rs     PS/2 keyboard and mouse, decoded into an event queue
@@ -38,9 +42,10 @@ kernel/src/
   gdt.rs       segments, TSS, fault stacks
   trap.rs      IDT, exception reports, deliberate faults for tests
   io.rs        port I/O
-  sync.rs      `Lock`: masks interrupts while held
+  sync.rs      `Lock`: masks interrupts while held. `Mutex`: waits its turn
   mem/         frame allocator, page tables, heap, kernel stacks
   mathx.rs     the float helpers core doesn't provide
+fs/            the filesystem, with host tests
 abi/           numbers and types shared by the kernel and programs
 user/          the program library (`vos`), and programs in src/bin/
 boot/limine.conf
@@ -80,6 +85,11 @@ exhaustion. The pilot plan and design decisions are in `docs/DESIGN.md`.
 
 - **Kernel exceptions halt the machine.** `trap.rs` prints a register report on
   COM1 and stops. The same fault in a program only ends that program.
+- **Files go through `files::with`**, which waits its turn for a `Mutex`. Never
+  call it while holding a `Lock`, or from an interrupt handler.
+- **The filesystem never overwrites committed blocks**, and never formats a disk
+  that is not blank. Test changes to `fs/` on the host first:
+  `cargo test --release -p vos-fs --target aarch64-apple-darwin`.
 - **Never follow a user pointer.** Go through `Process::read` and `write`, which
   check it. Everything in `syscall.rs` is untrusted input.
 - **Do not drop a `Handle` while holding a lock.** Closing one can wake threads

@@ -32,6 +32,9 @@ pub enum Object {
     Spawner,
     Process(Arc<Process>),
     Channel(Arc<Endpoint>),
+    File(vos_fs::Id),
+    /// Everything below this folder, and nothing outside it.
+    Folder(vos_fs::Id),
 }
 
 #[derive(Clone)]
@@ -47,7 +50,7 @@ impl Handle {
                 Object::Console => right::WRITE,
                 Object::Spawner => right::SPAWN,
                 Object::Process(_) => right::WAIT | right::KILL,
-                Object::Channel(_) => right::READ | right::WRITE,
+                Object::Channel(_) | Object::File(_) | Object::Folder(_) => right::READ | right::WRITE,
             };
         Handle { object, rights }
     }

@@ -35,6 +35,29 @@ pub mod call {
     pub const SEND: u64 = 11;
     /// (channel, ptr, capacity, *u32 for a received handle, timeout) -> length
     pub const RECV: u64 = 12;
+    /// (folder, path, len, mode) -> handle with the folder's rights
+    pub const OPEN: u64 = 13;
+    /// (file, ptr, len, offset) -> bytes read, 0 at the end
+    pub const READ: u64 = 14;
+    /// (file, ptr, len, offset), where offset is at most the file's size
+    pub const WRITE_AT: u64 = 15;
+    /// (file, len) shortens the file
+    pub const TRUNCATE: u64 = 16;
+    /// (file or folder, *Stat)
+    pub const STAT: u64 = 17;
+    /// (folder, *Entry) replaces the entry with the one after it by name;
+    /// returns 0 when there are no more. Start with an empty name.
+    pub const NEXT: u64 = 18;
+    /// (folder, path, len) deletes a file or an empty folder
+    pub const REMOVE: u64 = 19;
+    /// (folder, old, len, new, len) replaces an existing file in one step
+    pub const RENAME: u64 = 20;
+    /// () returns once all changes to files would survive a power cut
+    pub const SYNC: u64 = 21;
+    /// () -> seconds since 1970
+    pub const TIME: u64 = 22;
+    /// One more than the highest number.
+    pub const COUNT: u64 = 23;
 }
 
 /// Why a call failed. Returned negated.
@@ -59,14 +82,24 @@ pub enum Error {
     BadProgram = 13,
     /// This process is being stopped. Never seen by the process itself.
     Killed = 14,
+    Exists = 15,
+    NotFolder = 16,
+    IsFolder = 17,
+    NotEmpty = 18,
+    /// The disk is full.
+    NoSpace = 19,
+    BadName = 20,
+    /// The disk failed.
+    Io = 21,
 }
 
 impl Error {
     pub fn from_code(code: i64) -> Error {
         use Error::*;
-        const ALL: [Error; 14] = [
+        const ALL: [Error; 21] = [
             BadCall, BadHandle, Denied, BadAddress, BadArgument, NoMemory, Limit, NotFound,
-            TimedOut, Closed, TooBig, Busy, BadProgram, Killed,
+            TimedOut, Closed, TooBig, Busy, BadProgram, Killed, Exists,
+            NotFolder, IsFolder, NotEmpty, NoSpace, BadName, Io,
         ];
         *ALL.iter().find(|e| **e as i64 == code).unwrap_or(&BadCall)
     }
@@ -90,6 +123,10 @@ pub const FOREVER: u64 = u64::MAX;
 
 pub const MAX_MESSAGE: usize = 1024;
 pub const MAX_ARG: usize = 1024;
+pub const MAX_PATH: usize = 1024;
+pub const MAX_NAME: usize = 100;
+/// Most that one `READ` or `WRITE_AT` transfers.
+pub const MAX_IO: usize = 64 * 1024;
 pub const MAX_HANDLES: usize = 64;
 
 /// Exit statuses are `u32`. These mark the ways of ending that are not `EXIT`.
@@ -107,3 +144,34 @@ pub struct SpawnArgs {
     pub handles: u64,
     pub handle_count: u64,
 }
+
+/// Modes for `OPEN`.
+pub mod mode {
+    /// It must exist.
+    pub const EXISTING: u64 = 0;
+    /// Create an empty file if there is nothing there.
+    pub const CREATE: u64 = 1;
+    /// Create a folder. There must be nothing there.
+    pub const NEW_FOLDER: u64 = 2;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stat {
+    /// Bytes in a file, entries in a folder.
+    pub size: u64,
+    /// Seconds since 1970.
+    pub changed: u64,
+    pub folder: u32,
+    pub zero: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Entry {
+    pub stat: Stat,
+    pub name_len: u32,
+    pub name: [u8; MAX_NAME],
+}
+
+const _: () = assert!(core::mem::size_of::<Entry>() == 128);

@@ -50,7 +50,7 @@ that VOS works on a physical PC.
 | Scheduler | Preemptive priority round-robin with aging | Priorities are what the AI adjusts; aging prevents starvation |
 | User mode | Ring 3, `syscall`/`sysret`, static ELF programs | Standard and small |
 | Handles | Unforgeable per-process handles with rights | One mechanism for files, windows and AI permissions |
-| Files | VFS over a RAM filesystem and a small journaled disk filesystem | Persistence without a large driver |
+| Files | One copy-on-write filesystem, on disk, or in RAM without one | Always the last save or the one before; far fewer states to get wrong than a journal |
 | Disk | virtio-blk | Simple and well specified |
 | Input | PS/2 keyboard and mouse | QEMU provides both |
 
@@ -96,7 +96,7 @@ Each step ends in a passing boot test and a commit.
 4. Timer, keyboard, mouse
 5. Kernel threads and the scheduler
 6. User mode, system calls, ELF loading, handles
-7. VFS, RAM filesystem, virtio-blk, disk filesystem
+7. virtio-blk and the filesystem
 8. Compositor, windows, desktop, 3D assets
 9. Shell and the core apps: terminal, files, editor, system monitor
 10. AI service, policy interface, intent bar, approvals, action log

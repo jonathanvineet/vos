@@ -1,9 +1,12 @@
-//! A lock for data shared with interrupt handlers.
+//! Locks. `Lock` is for data shared with interrupt handlers and for anything
+//! held only briefly. `Mutex` is for work that has to wait, such as disk I/O.
 //!
 //! VOS runs on one core, so masking interrupts is what provides the exclusion.
 //! The flag only catches a lock being taken twice, which would otherwise hand
 //! out two mutable references.
 
+use crate::sched::{self, Tid};
+use alloc::collections::VecDeque;
 use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
@@ -77,5 +80,72 @@ impl<T> DerefMut for Guard<'_, T> {
 impl<T> Drop for Guard<'_, T> {
     fn drop(&mut self) {
         self.lock.held.store(false, Ordering::Release);
+    }
+}
+
+/// A lock that lets other threads run while they wait for it.
+pub struct Mutex<T> {
+    state: Lock<Turn>,
+    value: UnsafeCell<T>,
+}
+
+struct Turn {
+    held: bool,
+    waiting: VecDeque<Tid>,
+}
+
+unsafe impl<T: Send> Sync for Mutex<T> {}
+
+pub struct MutexGuard<'a, T>(&'a Mutex<T>);
+
+impl<T> Mutex<T> {
+    pub const fn new(value: T) -> Self {
+        let turn = Turn { held: false, waiting: VecDeque::new() };
+        Self { state: Lock::new(turn), value: UnsafeCell::new(value) }
+    }
+
+    pub fn lock(&self) -> MutexGuard<'_, T> {
+        let me = sched::current();
+        loop {
+            {
+                let mut s = self.state.lock();
+                if !s.held {
+                    s.held = true;
+                    s.waiting.retain(|t| *t != me);
+                    return MutexGuard(self);
+                }
+                // `park` can return early, and then we are still in line.
+                if !s.waiting.contains(&me) {
+                    s.waiting.push_back(me);
+                }
+            }
+            sched::park();
+        }
+    }
+}
+
+impl<T> Deref for MutexGuard<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        unsafe { &*self.0.value.get() }
+    }
+}
+
+impl<T> DerefMut for MutexGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        unsafe { &mut *self.0.value.get() }
+    }
+}
+
+impl<T> Drop for MutexGuard<'_, T> {
+    fn drop(&mut self) {
+        let next = {
+            let mut s = self.0.state.lock();
+            s.held = false;
+            s.waiting.pop_front()
+        };
+        if let Some(t) = next {
+            sched::unpark(t);
+        }
     }
 }

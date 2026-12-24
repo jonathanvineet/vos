@@ -12,7 +12,13 @@ cd "$ROOT"
 
 [ -f build/vos.iso ] || ./scripts/build-iso.sh
 
-ARGS=(-m 512 -cdrom build/vos.iso -vga std)
+# Your files live here between runs. Delete it to start again with a blank disk.
+DISK="build/disk.img"
+[ -f "$DISK" ] || dd if=/dev/zero of="$DISK" bs=1 count=0 seek=64m 2>/dev/null
+
+ARGS=(-m 512 -cdrom build/vos.iso -vga std
+      -drive "file=$DISK,if=none,id=d0,format=raw"
+      -device virtio-blk-pci,drive=d0)
 
 if [ "${1:-bios}" = "uefi" ]; then
     FW_DIR="$(brew --prefix qemu 2>/dev/null)/share/qemu"
