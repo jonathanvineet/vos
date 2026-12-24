@@ -25,6 +25,8 @@ const STACK_BASE: u64 = 0xffff_d000_0000_0000;
 
 static DIRECT_MAP: AtomicU64 = AtomicU64::new(0);
 static NEXT_STACK: Lock<u64> = Lock::new(STACK_BASE);
+/// Frames spent on stacks, page tables included. Stacks are reused, never freed.
+static STACK_FRAMES: AtomicU64 = AtomicU64::new(0);
 
 pub fn phys_to_virt(p: u64) -> u64 {
     p + DIRECT_MAP.load(Ordering::Relaxed)
@@ -63,11 +65,21 @@ pub fn alloc_stack(size: u64) -> u64 {
     let size = size.next_multiple_of(PAGE);
     let mut next = NEXT_STACK.lock();
     let bottom = *next + PAGE; // the guard
+    // Interrupts are masked by the lock, so nobody else allocates meanwhile.
+    let before = frame::stats().0;
     for off in (0..size).step_by(PAGE as usize) {
         paging::map_kernel_page(bottom + off).expect("mapping a kernel stack");
     }
+    STACK_FRAMES.fetch_add((before - frame::stats().0) as u64, Ordering::Relaxed);
     *next = bottom + size;
     *next
+}
+
+/// Free frames, counting pooled stacks as free: how many threads were ever alive
+/// at once depends on timing, and is not a leak.
+#[cfg(feature = "user-suite")]
+pub fn free_or_pooled() -> usize {
+    frame::stats().0 + STACK_FRAMES.load(Ordering::Relaxed) as usize
 }
 
 /// Exercise all three layers. Returns the first thing that went wrong.

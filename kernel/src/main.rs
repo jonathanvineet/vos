@@ -257,13 +257,13 @@ fn check_user_mode() -> bool {
             process::live() == 0 && object::channels() == 0
         };
         // Twice: whatever the second run uses beyond the first has leaked.
-        let start = mem::frame::stats().0;
+        let start = mem::free_or_pooled();
         let first = run("suite");
         let clean = settled();
-        let before = (mem::frame::stats().0, mem::heap::stats().0);
+        let before = (mem::free_or_pooled(), mem::heap::stats().0);
         let second = run("suite");
         let clean = settled() && clean;
-        let after = (mem::frame::stats().0, mem::heap::stats().0);
+        let after = (mem::free_or_pooled(), mem::heap::stats().0);
         log!("suite: {:?} then {:?}", first, second);
         log!("suite: free frames and heap bytes {:?} then {:?}", before, after);
         // The heap keeps what it grew by, but that must stay modest.

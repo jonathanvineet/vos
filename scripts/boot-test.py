@@ -5,7 +5,8 @@
   scripts/guard.sh scripts/boot-test.py --uefi --shot build/boot.png --expect ...
 
 Passes when every --expect string has appeared, in order. Fails on a timeout,
-on a reset or early exit, or on a panic or exception that was not expected.
+on a reset or early exit, or as soon as a panic, an exception or a FAILED line
+appears that was not expected.
 """
 import argparse
 import pathlib
@@ -17,7 +18,7 @@ import tempfile
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-BAD = ("KERNEL PANIC", "EXCEPTION")
+BAD = ("KERNEL PANIC", "EXCEPTION", "FAILED")
 
 
 def main():
