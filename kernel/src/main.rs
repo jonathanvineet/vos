@@ -11,12 +11,16 @@ mod art;
 mod canvas;
 mod emblem;
 mod font;
+mod gdt;
 mod glyphs;
+mod io;
 mod limine;
 mod mathx;
 mod raster;
+mod serial;
 mod theme;
 mod time;
+mod trap;
 
 use canvas::{Canvas, View};
 use font::Face;
@@ -35,25 +39,41 @@ mod layout {
     pub const COLUMN: f32 = 0.30; // half-width of the instrument column
 }
 
-/// The boot log: label, status, and when the line arrives.
-const LOG: [(&str, &str, f32); 5] = [
-    ("SYSTEM CORE", "ONLINE", 5.60),
-    ("MEMORY MAP", "MAPPED", 6.15),
-    ("CAPABILITY MANAGER", "READY", 6.70),
-    ("CONTEXT ENGINE", "STANDBY", 7.25),
-    ("INTENT INTERFACE", "ARMED", 7.80),
+/// The boot log: label, and when the line arrives. The status beside each is
+/// what actually happened; parts that do not exist yet say OFFLINE.
+const LOG: [(&str, f32); 5] = [
+    ("SYSTEM CORE", 5.60),
+    ("MEMORY MAP", 6.15),
+    ("CAPABILITY MANAGER", 6.70),
+    ("CONTEXT ENGINE", 7.25),
+    ("INTENT INTERFACE", 7.80),
 ];
 
 #[no_mangle]
 pub extern "C" fn kmain() -> ! {
-    // No IDT exists, so nothing may interrupt us.
-    unsafe { core::arch::asm!("cli", options(nomem, nostack)) };
+    unsafe {
+        core::arch::asm!("cli", options(nomem, nostack));
+        serial::init();
+        log!("VOS {} booting", env!("CARGO_PKG_VERSION"));
+        gdt::init();
+        trap::init();
+    }
+    let core_ok = trap::self_test();
+    log!("cpu: tables loaded, exception test {}", if core_ok { "passed" } else { "FAILED" });
+
+    #[cfg(any(feature = "fault-page", feature = "fault-double"))]
+    trap::provoke();
 
     let fb = match limine::FRAMEBUFFER.first() {
         Some(fb) => fb,
-        None => halt(),
+        None => {
+            log!("display: none provided, halting");
+            halt()
+        }
     };
+    log!("display: {}x{} {}bpp", fb.width, fb.height, fb.bpp);
     if fb.bpp != 32 {
+        log!("display: unsupported depth, halting");
         halt(); // 32bpp only for now
     }
 
@@ -92,12 +112,25 @@ pub extern "C" fn kmain() -> ! {
         display,
         sub,
         small,
+        status: [
+            if core_ok { "ONLINE" } else { "FAULT" },
+            "OFFLINE",
+            "OFFLINE",
+            "OFFLINE",
+            "OFFLINE",
+        ],
     };
 
     let t0 = time::now();
+    let mut settled = false;
     loop {
-        render(&c, time::now() - t0, &scene);
+        let t = time::now() - t0;
+        render(&c, t, &scene);
         c.present(fb, &view);
+        if !settled && t > 9.6 {
+            settled = true;
+            log!("boot: sequence complete");
+        }
     }
 }
 
@@ -108,6 +141,7 @@ struct Scene {
     display: Face,
     sub: Face,
     small: Face,
+    status: [&'static str; 5],
 }
 
 fn render(c: &Canvas, t: f32, s: &Scene) {
@@ -182,7 +216,7 @@ fn render(c: &Canvas, t: f32, s: &Scene) {
     let left = (c.w / 2) as i32 - col;
     let right = (c.w / 2) as i32 + col;
 
-    for (i, (label, status, start)) in LOG.iter().enumerate() {
+    for (i, ((label, start), status)) in LOG.iter().zip(s.status).enumerate() {
         let a = smoothstep(*start, *start + 0.45, t);
         if a <= 0.0 {
             continue;
@@ -236,13 +270,14 @@ fn render(c: &Canvas, t: f32, s: &Scene) {
     }
 }
 
-fn halt() -> ! {
+pub fn halt() -> ! {
     loop {
-        unsafe { core::arch::asm!("hlt", options(nomem, nostack)) };
+        unsafe { core::arch::asm!("cli", "hlt", options(nomem, nostack)) };
     }
 }
 
 #[panic_handler]
-fn panic(_info: &core::panic::PanicInfo) -> ! {
+fn panic(info: &core::panic::PanicInfo) -> ! {
+    log!("KERNEL PANIC: {}", info);
     halt()
 }

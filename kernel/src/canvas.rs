@@ -51,23 +51,6 @@ impl Canvas {
         y * self.w + x
     }
 
-    /// Restore the frame to the precomputed static background.
-    pub fn reset(&self) {
-        let n = self.w * self.h;
-        back()[..n].copy_from_slice(&bg()[..n]);
-    }
-
-    pub fn fill(&self, c: Rgb) {
-        for p in back()[..self.w * self.h].iter_mut() {
-            *p = c;
-        }
-    }
-
-    #[inline(always)]
-    pub fn blend(&self, x: i32, y: i32, c: Rgb, a: f32) {
-        self.blend8(x, y, c, a8(a));
-    }
-
     /// Alpha-blend one pixel with fixed-point alpha (0..=256).
     #[inline(always)]
     pub fn blend8(&self, x: i32, y: i32, c: Rgb, a: u32) {
@@ -79,35 +62,12 @@ impl Canvas {
         buf[i] = blend_rgb(buf[i], c, a);
     }
 
-    /// Additive blend — used for light, which must never darken.
-    #[inline(always)]
-    pub fn add8(&self, x: i32, y: i32, c: Rgb, a: u32) {
-        if a == 0 || x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 {
-            return;
-        }
-        let i = self.idx(x as usize, y as usize);
-        let buf = back();
-        buf[i] = add_rgb(buf[i], c, a);
-    }
-
     pub fn rect(&self, x: i32, y: i32, w: i32, h: i32, c: Rgb, a: f32) {
         let a = a8(a);
         for yy in y..y + h {
             for xx in x..x + w {
                 self.blend8(xx, yy, c, a);
             }
-        }
-    }
-
-    /// Brighten the whole frame additively — the lightning flash.
-    pub fn flash(&self, c: Rgb, a: f32) {
-        let a = a8(a);
-        if a == 0 {
-            return;
-        }
-        let buf = back();
-        for p in buf[..self.w * self.h].iter_mut() {
-            *p = add_rgb(*p, c, a);
         }
     }
 
@@ -222,20 +182,4 @@ fn blend_rgb(dst: Rgb, src: Rgb, a: u32) -> Rgb {
     let g = dg as i32 + (((sg as i32 - dg as i32) * a as i32) >> 8);
     let b = db as i32 + (((sb as i32 - db as i32) * a as i32) >> 8);
     ((r as u32) << 16) | ((g as u32) << 8) | b as u32
-}
-
-#[inline(always)]
-fn add_rgb(dst: Rgb, src: Rgb, a: u32) -> Rgb {
-    let f = |d: u32, s: u32| -> u32 {
-        let v = d + ((s * a) >> 8);
-        if v > 255 {
-            255
-        } else {
-            v
-        }
-    };
-    let r = f((dst >> 16) & 0xff, (src >> 16) & 0xff);
-    let g = f((dst >> 8) & 0xff, (src >> 8) & 0xff);
-    let b = f(dst & 0xff, src & 0xff);
-    (r << 16) | (g << 8) | b
 }

@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Boot build/vos.iso headlessly and check what it says on the serial port.
+
+  scripts/guard.sh scripts/boot-test.py --expect 'boot: sequence complete'
+  scripts/guard.sh scripts/boot-test.py --uefi --shot build/boot.png --expect ...
+
+Passes when every --expect string has appeared, in order. Fails on a timeout,
+on a reset or early exit, or on a panic or exception that was not expected.
+"""
+import argparse
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+BAD = ("KERNEL PANIC", "EXCEPTION")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--expect", action="append", required=True)
+    ap.add_argument("--uefi", action="store_true")
+    ap.add_argument("--shot", help="save a PNG of the screen at the end (macOS)")
+    ap.add_argument("--timeout", type=float, default=60)
+    ap.add_argument("--mem", default="256", help="guest RAM in MB")
+    a = ap.parse_args()
+
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="vos-boot-"))
+    serial = tmp / "serial.log"
+    serial.touch()
+    cmd = ["qemu-system-x86_64", "-m", a.mem, "-accel", "tcg,tb-size=64",
+           "-cdrom", str(ROOT / "build/vos.iso"), "-vga", "std",
+           "-display", "none", "-no-reboot", "-monitor", "stdio",
+           "-serial", f"file:{serial}"]
+    if a.uefi:
+        exe = pathlib.Path(shutil.which("qemu-system-x86_64")).resolve()
+        fw = exe.parent.parent / "share/qemu"
+        shutil.copy(fw / "edk2-i386-vars.fd", tmp / "vars.fd")
+        cmd += ["-drive", f"if=pflash,format=raw,unit=0,readonly=on,file={fw}/edk2-x86_64-code.fd",
+                "-drive", f"if=pflash,format=raw,unit=1,file={tmp}/vars.fd"]
+
+    start = time.time()
+    vm = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.PIPE)
+
+    def monitor(line):
+        vm.stdin.write((line + "\n").encode())
+        vm.stdin.flush()
+
+    allowed = [b for b in BAD if any(b in e for e in a.expect)]
+    error = None
+    try:
+        while True:
+            text = serial.read_text(errors="replace")
+            bad = [b for b in BAD if b in text and b not in allowed]
+            if bad:
+                time.sleep(1)  # let the report finish
+                error = f"unexpected {bad[0]}"
+                break
+            pos, missing = 0, None
+            for e in a.expect:
+                i = text.find(e, pos)
+                if i < 0:
+                    missing = e
+                    break
+                pos = i + len(e)
+            if missing is None:
+                break
+            if vm.poll() is not None:
+                error = f"machine reset or exited before {missing!r}"
+                break
+            if time.time() - start > a.timeout:
+                error = f"timed out waiting for {missing!r}"
+                break
+            time.sleep(0.2)
+        took = time.time() - start
+        if a.shot and vm.poll() is None:
+            ppm = tmp / "screen.ppm"
+            monitor(f"screendump {ppm}")
+            time.sleep(1.5)
+            subprocess.run(["sips", "-s", "format", "png", str(ppm), "--out", a.shot],
+                           check=True, stdout=subprocess.DEVNULL)
+    finally:
+        if vm.poll() is None:
+            vm.kill()
+        stderr = vm.communicate()[1].decode(errors="replace").strip()
+        text = serial.read_text(errors="replace")
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    print(text.strip())
+    if stderr:
+        print("qemu:", stderr)
+    print(f"{'FAIL: ' + error if error else 'PASS'} ({took:.1f}s)")
+    return 1 if error else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

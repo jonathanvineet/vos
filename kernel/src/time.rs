@@ -6,6 +6,7 @@
 //! lose time. Instead the PIT is used *once*, to calibrate the TSC, and every
 //! subsequent reading comes from the TSC's free-running 64-bit counter.
 
+use crate::io::{inb, outb};
 use core::cell::UnsafeCell;
 
 const PIT_CH0: u16 = 0x40;
@@ -21,18 +22,6 @@ unsafe impl<T> Sync for Shared<T> {}
 
 static BASE_TSC: Shared<u64> = Shared(UnsafeCell::new(0));
 static TSC_HZ: Shared<f32> = Shared(UnsafeCell::new(1.0));
-
-#[inline]
-unsafe fn outb(port: u16, val: u8) {
-    core::arch::asm!("out dx, al", in("dx") port, in("al") val, options(nomem, nostack, preserves_flags));
-}
-
-#[inline]
-unsafe fn inb(port: u16) -> u8 {
-    let val: u8;
-    core::arch::asm!("in al, dx", out("al") val, in("dx") port, options(nomem, nostack, preserves_flags));
-    val
-}
 
 #[inline]
 fn rdtsc() -> u64 {

@@ -36,9 +36,9 @@ fi
 # --- 2. kernel ------------------------------------------------------------
 echo ">> building kernel ($PROFILE)"
 if [ "$PROFILE" = "release" ]; then
-    cargo build --release
+    cargo build --release ${VOS_FEATURES:+--features "$VOS_FEATURES"}
 else
-    cargo build
+    cargo build ${VOS_FEATURES:+--features "$VOS_FEATURES"}
 fi
 KERNEL="target/x86_64-unknown-none/$PROFILE/vos"
 

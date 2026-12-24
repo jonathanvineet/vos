@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2021"
 description = "VOS kernel — Phase 1 boot splash"
 
+[features]
+# Deliberate faults, used only by the boot tests.
+fault-page = []
+fault-double = []
+
 [dependencies]
 
 [[bin]]

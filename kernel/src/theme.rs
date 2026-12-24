@@ -6,14 +6,12 @@
 pub type Rgb = u32;
 
 pub const VOID: Rgb = 0x0000_0000; // true black ground
-pub const NIGHT: Rgb = 0x000e_0e0e; // sky base
 pub const SLATE: Rgb = 0x0018_1818; // upper sky
 pub const STEEL: Rgb = 0x004a_4a4a; // rules, brackets, structure
 pub const FOG: Rgb = 0x008c_8c8c; // secondary text
 pub const ICE: Rgb = 0x00d2_d2d2; // primary text
 pub const SIGNAL: Rgb = 0x00f4_f4f4; // highlight, the arc itself
 pub const BEAM: Rgb = 0x00c4_c4c4; // searchlight
-pub const EMBER: Rgb = 0x0078_7878; // window lights, progress
 
 #[inline(always)]
 pub fn rgb(r: u32, g: u32, b: u32) -> Rgb {
