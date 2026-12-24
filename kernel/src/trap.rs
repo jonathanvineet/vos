@@ -60,6 +60,10 @@ trap_common:
     pushq %r14
     pushq %r15
     cld
+    # Interrupt gates leave AC as the program set it, which would turn SMAP off.
+    pushfq
+    andq $~0x40000, (%rsp)
+    popfq
     movq %rsp, %rdi
     call trap_entry
     popq %r15
@@ -200,6 +204,8 @@ extern "C" fn trap_entry(f: &mut Frame) {
             sched::tick();
         }
         if from_user && process::stopping() {
+            // As above: only this frame is on the stack, and ending takes time.
+            unsafe { asm!("sti", options(nomem, nostack)) };
             process::exit(STATUS_KILLED);
         }
         return;

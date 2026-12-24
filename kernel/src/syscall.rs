@@ -206,7 +206,7 @@ fn spawn(p: &Process, spawner: u64, at: u64) -> Result<u64, Error> {
     if !p.handles.lock().has_room(1) {
         return Err(Error::Limit);
     }
-    let child = process::spawn(&name, &arg, given)?;
+    let child = process::spawn(&name, &arg, given, Some(p))?;
     p.handles.lock().insert(Handle::new(Object::Process(child))).map(u64::from)
 }
 
@@ -216,7 +216,7 @@ fn channel(p: &Process, out: u64) -> Result<u64, Error> {
     }
     // Make sure the answer can be delivered before creating anything.
     p.write(out, &[0; 8])?;
-    let (a, b) = object::channel()?;
+    let (a, b) = object::channel(&p.channels)?;
     let (a, b) = {
         let mut t = p.handles.lock();
         (t.insert(a)?, t.insert(b)?)

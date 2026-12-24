@@ -240,20 +240,36 @@ extern "C" fn start() -> ! {
 fn check_user_mode() -> bool {
     let run = |name: &str| {
         let handles = [object::Object::Console, object::Object::Spawner].map(object::Handle::new);
-        let p = process::spawn(name, b"", handles.into())?;
-        p.wait(time::micros() + 60_000_000)
+        let p = process::spawn(name, b"", handles.into(), None)?;
+        p.wait(time::micros() + 180_000_000)
     };
 
     #[cfg(feature = "user-suite")]
     {
+        // Everything a program started ends with it, though not instantly.
+        let settled = || {
+            let give_up = time::micros() + 5_000_000;
+            while process::live() > 0 && time::micros() < give_up {
+                sched::sleep_ms(5);
+            }
+            sched::sleep_ms(20); // let the last ones get off their stacks
+            sched::tidy();
+            process::live() == 0 && object::channels() == 0
+        };
         // Twice: whatever the second run uses beyond the first has leaked.
+        let start = mem::frame::stats().0;
         let first = run("suite");
+        let clean = settled();
         let before = (mem::frame::stats().0, mem::heap::stats().0);
         let second = run("suite");
+        let clean = settled() && clean;
         let after = (mem::frame::stats().0, mem::heap::stats().0);
         log!("suite: {:?} then {:?}", first, second);
         log!("suite: free frames and heap bytes {:?} then {:?}", before, after);
-        let ok = first == Ok(0) && second == Ok(0) && before == after;
+        // The heap keeps what it grew by, but that must stay modest.
+        let kept = (start - after.0) / 256;
+        log!("suite: all processes and channels gone: {}, heap kept {} MiB", clean, kept);
+        let ok = first == Ok(0) && second == Ok(0) && before == after && clean && kept < 16;
         log!("suite: {}", if ok { "passed" } else { "FAILED" });
     }
 

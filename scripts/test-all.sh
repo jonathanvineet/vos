@@ -45,9 +45,9 @@ fault fault-double --expect 'EXCEPTION 8 (double fault)'
 fault fault-stack  --expect 'EXCEPTION 8 (double fault)' --expect 'last bad address 0xffffd000'
 
 if build user-suite; then
-    check user --timeout 200 --expect 'suite: passed' --expect 'isolation test passed'
+    check user --timeout 400 --expect 'suite: passed' --expect 'isolation test passed'
     # Again on a CPU with SMEP, SMAP and UMIP.
-    check user-max --cpu max --timeout 200 --expect 'suite: passed' --expect 'isolation test passed'
+    check user-max --cpu max --timeout 400 --expect 'suite: passed' --expect 'isolation test passed'
 else
     echo "FAIL  user (build)"; failed=1
 fi

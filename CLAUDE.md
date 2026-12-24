@@ -84,6 +84,10 @@ exhaustion. The pilot plan and design decisions are in `docs/DESIGN.md`.
   check it. Everything in `syscall.rs` is untrusted input.
 - **Do not drop a `Handle` while holding a lock.** Closing one can wake threads
   and free memory.
+- **Kernel memory that programs can cause must be bounded.** The heap has a fixed
+  maximum and `mem::space` keeps that much physical memory free for it. Give any
+  new object a limit, per process and overall.
+- **A process's children end with it.** Only the kernel starts independent ones.
 - **Anything that waits for a process must check `process::stopping`**, or that
   process cannot be killed.
 - **Interrupt handlers must not allocate or block.** Data they share with other

@@ -5,7 +5,7 @@
 //! direct map. A bad pointer is an error, never a kernel fault.
 
 use super::paging::{self, MapError, NO_EXEC, PRESENT, USER, WRITE};
-use super::{frame, phys_to_virt, PAGE};
+use super::{frame, heap, phys_to_virt, PAGE};
 use vos_abi::Error;
 
 /// Page zero and its neighbours stay unmapped, to catch null pointers.
@@ -13,8 +13,9 @@ pub const USER_MIN: u64 = 0x1_0000;
 /// Well below the canonical limit, so `sysret` can never see a bad address.
 pub const USER_END: u64 = 0x7fff_0000_0000;
 
-/// Leave this many frames for the kernel when programs ask for memory.
-const RESERVE: usize = 4096; // 16 MiB
+/// Frames programs may never take, on top of what the heap could still need:
+/// a kernel stack for every process, and page tables.
+const RESERVE: usize = 2048; // 8 MiB
 /// Most memory one program may have.
 const MAX_PAGES: usize = 16 * 1024; // 64 MiB
 
@@ -35,7 +36,8 @@ impl Space {
 
     /// Whether `pages` more would be allowed right now.
     pub fn has_room(&self, pages: usize) -> bool {
-        pages <= MAX_PAGES - self.pages && frame::stats().0 >= RESERVE + pages
+        let reserve = RESERVE + (heap::unmapped() / PAGE) as usize;
+        pages <= MAX_PAGES - self.pages && frame::stats().0 >= reserve + pages
     }
 
     /// Map one zeroed page and return its frame, so a loader can fill it even

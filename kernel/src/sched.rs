@@ -267,6 +267,14 @@ fn start(
     SCHED.lock().insert(stack, rsp, priority, State::Ready, user)
 }
 
+/// Free finished threads now instead of when the next one starts, so that memory
+/// use can be compared.
+#[cfg(feature = "user-suite")]
+pub fn tidy() {
+    let finished = SCHED.lock().reap();
+    drop(finished);
+}
+
 /// Give the CPU to the best ready thread, if there is one. The caller has
 /// already set the current thread's new state.
 fn reschedule() {
@@ -298,6 +306,13 @@ fn reschedule() {
             }
             if let Some(f) = load {
                 asm!("fxrstor64 [{}]", in(reg) f, options(nostack));
+                // Programs have no use for these, but can set them, and must
+                // not find each other's values there.
+                asm!(
+                    "mov ds, {z:x}", "mov es, {z:x}", "mov fs, {z:x}", "mov gs, {z:x}",
+                    z = in(reg) 0u32,
+                    options(nostack, preserves_flags),
+                );
             }
             if root != was.root {
                 paging::activate(root);
@@ -348,6 +363,11 @@ pub fn sleep_ms(ms: u64) {
 pub fn sleep_us(us: u64) {
     let until = time::micros().saturating_add(us);
     let _masked = Masked::new();
+    // A stop request that arrived just before this would otherwise be slept
+    // through. One that arrives later finds us asleep and wakes us.
+    if crate::process::stopping() {
+        return;
+    }
     SCHED.lock().current().state = State::Sleeping(until);
     reschedule();
 }

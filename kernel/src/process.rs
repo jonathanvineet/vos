@@ -14,6 +14,9 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use vos_abi::{Error, MAX_ARG, STATUS_FAULT, STATUS_KILLED};
 
 const MAX_PROCESSES: usize = 64;
+/// Of those, how many only the kernel may use, so that programs cannot stop it
+/// from starting or restarting what the system needs.
+const SYSTEM_SLOTS: usize = 8;
 const STACK: u64 = 256 * 1024;
 /// Memory a program asks for is handed out upwards from here.
 const MAP_BASE: u64 = 0x10_0000_0000;
@@ -29,6 +32,11 @@ pub struct Process {
     arg_len: u64,
     handle_count: u64,
     thread: Lock<Option<Tid>>,
+    /// Processes this one started. They end when it does, so nothing can be
+    /// left running with nobody able to stop it.
+    children: Lock<Vec<Arc<Process>>>,
+    /// Channels this process created that still exist.
+    pub channels: Arc<AtomicUsize>,
     stopping: AtomicBool,
     end: Lock<End>,
 }
@@ -47,8 +55,20 @@ pub fn install(programs: Vec<(String, &'static [u8])>) {
     *PROGRAMS.lock() = programs;
 }
 
-/// Start a program with copies of `handles`, numbered from 0.
-pub fn spawn(name: &str, arg: &[u8], handles: Vec<Handle>) -> Result<Arc<Process>, Error> {
+/// Processes that have not ended.
+#[cfg(feature = "user-suite")]
+pub fn live() -> usize {
+    LIVE.load(Ordering::Relaxed)
+}
+
+/// Start a program with copies of `handles`, numbered from 0. `parent` is None
+/// for programs the kernel starts itself.
+pub fn spawn(
+    name: &str,
+    arg: &[u8],
+    handles: Vec<Handle>,
+    parent: Option<&Process>,
+) -> Result<Arc<Process>, Error> {
     if arg.len() > MAX_ARG {
         return Err(Error::TooBig);
     }
@@ -58,7 +78,8 @@ pub fn spawn(name: &str, arg: &[u8], handles: Vec<Handle>) -> Result<Arc<Process
         .find(|(n, _)| n == name)
         .map(|(_, f)| *f)
         .ok_or(Error::NotFound)?;
-    if LIVE.fetch_add(1, Ordering::Relaxed) >= MAX_PROCESSES {
+    let limit = MAX_PROCESSES - if parent.is_some() { SYSTEM_SLOTS } else { 0 };
+    if LIVE.fetch_add(1, Ordering::Relaxed) >= limit {
         LIVE.fetch_sub(1, Ordering::Relaxed);
         return Err(Error::Limit);
     }
@@ -67,6 +88,13 @@ pub fn spawn(name: &str, arg: &[u8], handles: Vec<Handle>) -> Result<Arc<Process
         LIVE.fetch_sub(1, Ordering::Relaxed);
     }
     let (p, root) = built?;
+
+    // The parent is the caller, so it cannot be past its own exit yet.
+    if let Some(parent) = parent {
+        let mut children = parent.children.lock();
+        children.retain(|c| !c.ended());
+        children.push(p.clone());
+    }
 
     // It must not run, or be stopped, before we know its thread.
     let _masked = Masked::new();
@@ -93,6 +121,8 @@ fn build(name: &str, file: &[u8], arg: &[u8], handles: Vec<Handle>) -> Result<(A
         entry,
         arg_len: arg.len() as u64,
         thread: Lock::new(None),
+        children: Lock::new(Vec::new()),
+        channels: Arc::new(AtomicUsize::new(0)),
         stopping: AtomicBool::new(false),
         end: Lock::new(End { status: None, waiters: Vec::new() }),
     };
@@ -153,6 +183,10 @@ pub fn exit(status: u64) -> ! {
         // Closing handles can wake others, so not while holding the lock.
         let handles = p.handles.lock().take_all();
         drop(handles);
+        let children = core::mem::take(&mut *p.children.lock());
+        for c in children {
+            c.kill();
+        }
         sched::leave_user_space();
         let space = p.space.lock().take();
         drop(space);
@@ -182,6 +216,10 @@ pub fn fault(vector: u64, what: &str, rip: u64, address: Option<u64>) -> ! {
 }
 
 impl Process {
+    fn ended(&self) -> bool {
+        self.end.lock().status.is_some()
+    }
+
     /// Ask the process to stop. It ends the next time it would run user code.
     pub fn kill(&self) {
         self.stopping.store(true, Ordering::Relaxed);

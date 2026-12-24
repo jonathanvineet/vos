@@ -1,18 +1,23 @@
 //! The kernel heap.
 //!
-//! Small requests come from per-size free lists and cost a few instructions.
+//! Small requests come from slabs: single pages cut into equal pieces. An empty
+//! slab goes back for general use, so a burst of one size does not pin memory.
 //! Everything else comes from one address-ordered list that merges neighbours
-//! when they are freed. The heap grows a page at a time as it is needed.
+//! when they are freed.
+//!
+//! The heap never fails for lack of physical memory: `unmapped` tells
+//! `mem::space` how much it must leave for the heap to reach its full size.
 
 use super::{paging, HEAP_BASE, PAGE};
 use crate::sync::Lock;
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::null_mut;
+use core::sync::atomic::{AtomicU64, Ordering};
 
-const HEAP_MAX: u64 = 128 * 1024 * 1024;
+const HEAP_MAX: u64 = 48 * 1024 * 1024;
 const GROW_MIN: u64 = 256 * 1024;
 const GRAIN: usize = 16;
-const CLASSES: usize = 8; // 16, 32, ... 2048
+const CLASSES: usize = 6; // 16, 32, ... 512
 const LARGEST_CLASS: usize = GRAIN << (CLASSES - 1);
 const SLAB: usize = PAGE as usize;
 
@@ -21,11 +26,18 @@ struct Node {
     next: *mut Node,
 }
 
+/// Header at the start of a slab's page. The pieces follow it.
+struct Slab {
+    prev: *mut Slab,
+    next: *mut Slab,
+    free: *mut Node,
+    live: usize,
+}
+
 struct Heap {
-    classes: [*mut Node; CLASSES],
+    /// For each size, the slabs with a piece to spare.
+    classes: [*mut Slab; CLASSES],
     large: *mut Node,
-    /// Bytes mapped so far.
-    mapped: u64,
     /// Bytes handed out, after rounding.
     used: usize,
 }
@@ -35,9 +47,16 @@ unsafe impl Send for Heap {}
 static HEAP: Lock<Heap> = Lock::new(Heap {
     classes: [null_mut(); CLASSES],
     large: null_mut(),
-    mapped: 0,
     used: 0,
 });
+
+/// Bytes mapped so far.
+static MAPPED: AtomicU64 = AtomicU64::new(0);
+
+/// How much more physical memory the heap could still ask for.
+pub fn unmapped() -> u64 {
+    HEAP_MAX - MAPPED.load(Ordering::Relaxed)
+}
 
 struct KernelAlloc;
 
@@ -66,9 +85,7 @@ unsafe impl GlobalAlloc for KernelAlloc {
         let mut h = HEAP.lock();
         match class_of(&layout) {
             Some(c) => {
-                let node = p as *mut Node;
-                (*node).next = h.classes[c];
-                h.classes[c] = node;
+                h.free_small(p, c);
                 h.used -= GRAIN << c;
             }
             None => {
@@ -82,22 +99,72 @@ unsafe impl GlobalAlloc for KernelAlloc {
 
 impl Heap {
     unsafe fn alloc_small(&mut self, c: usize) -> *mut u8 {
-        let size = GRAIN << c;
         if self.classes[c].is_null() {
-            let slab = self.carve(SLAB, SLAB);
-            if slab.is_null() {
-                return slab;
+            let page = self.carve(SLAB, SLAB);
+            if page.is_null() {
+                return page;
             }
-            for i in (0..SLAB / size).rev() {
-                let node = slab.add(i * size) as *mut Node;
-                (*node).next = self.classes[c];
-                self.classes[c] = node;
+            // Pieces start at a multiple of their size, past the header, so
+            // each is aligned to its size.
+            let size = GRAIN << c;
+            let mut free = null_mut();
+            for at in (size_of::<Slab>().next_multiple_of(size)..SLAB - size + 1).step_by(size).rev() {
+                let node = page.add(at) as *mut Node;
+                (*node).next = free;
+                free = node;
             }
+            let slab = page as *mut Slab;
+            slab.write(Slab { prev: null_mut(), next: null_mut(), free, live: 0 });
+            self.classes[c] = slab;
         }
-        let node = self.classes[c];
-        self.classes[c] = (*node).next;
-        self.used += size;
+        let slab = self.classes[c];
+        let node = (*slab).free;
+        (*slab).free = (*node).next;
+        (*slab).live += 1;
+        if (*slab).free.is_null() {
+            self.unlink(slab, c);
+        }
+        self.used += GRAIN << c;
         node as *mut u8
+    }
+
+    unsafe fn free_small(&mut self, p: *mut u8, c: usize) {
+        let slab = (p as usize & !(SLAB - 1)) as *mut Slab;
+        let node = p as *mut Node;
+        let was_full = (*slab).free.is_null();
+        (*node).next = (*slab).free;
+        (*slab).free = node;
+        (*slab).live -= 1;
+        if was_full {
+            let first = self.classes[c];
+            (*slab).prev = null_mut();
+            (*slab).next = first;
+            if !first.is_null() {
+                (*first).prev = slab;
+            }
+            self.classes[c] = slab;
+        }
+        // Keep the last one, so that a single piece going back and forth does
+        // not build and tear down a slab every time.
+        let only = (*slab).prev.is_null() && (*slab).next.is_null();
+        if (*slab).live == 0 && !only {
+            self.unlink(slab, c);
+            self.insert(slab as usize, SLAB);
+        }
+    }
+
+    unsafe fn unlink(&mut self, slab: *mut Slab, c: usize) {
+        let (prev, next) = ((*slab).prev, (*slab).next);
+        if prev.is_null() {
+            self.classes[c] = next;
+        } else {
+            (*prev).next = next;
+        }
+        if !next.is_null() {
+            (*next).prev = prev;
+        }
+        (*slab).prev = null_mut();
+        (*slab).next = null_mut();
     }
 
     unsafe fn alloc_large(&mut self, size: usize, align: usize) -> *mut u8 {
@@ -170,16 +237,17 @@ impl Heap {
 
     unsafe fn grow(&mut self, need: u64) -> bool {
         let want = need.max(GROW_MIN).next_multiple_of(PAGE);
-        if self.mapped + want > HEAP_MAX {
+        let mapped = MAPPED.load(Ordering::Relaxed);
+        if mapped + want > HEAP_MAX {
             return false;
         }
-        let from = HEAP_BASE + self.mapped;
+        let from = HEAP_BASE + mapped;
         let mut got = 0;
         while got < want && paging::map_kernel_page(from + got).is_ok() {
             got += PAGE;
         }
         if got > 0 {
-            self.mapped += got;
+            MAPPED.store(mapped + got, Ordering::Relaxed);
             self.insert(from as usize, got as usize);
         }
         got == want
@@ -189,5 +257,5 @@ impl Heap {
 /// (used, mapped) in bytes.
 pub fn stats() -> (usize, u64) {
     let h = HEAP.lock();
-    (h.used, h.mapped)
+    (h.used, MAPPED.load(Ordering::Relaxed))
 }

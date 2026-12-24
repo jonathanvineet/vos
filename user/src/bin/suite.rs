@@ -25,7 +25,7 @@ macro_rules! ensure {
 }
 
 fn main(_: usize, _: &[u8]) -> u32 {
-    let tests: [(&str, fn() -> Test); 11] = [
+    let tests: [(&str, fn() -> Test); 16] = [
         ("faults", faults),
         ("bad calls", bad_calls),
         ("rights", rights),
@@ -37,6 +37,11 @@ fn main(_: usize, _: &[u8]) -> u32 {
         ("killing", killing),
         ("limits", limits),
         ("fuzzing", fuzzing),
+        ("leftovers", leftovers),
+        ("late stops", late_stops),
+        ("orphans", orphans),
+        ("exhaustion", exhaustion),
+        ("chaos", chaos),
     ];
     let mut failed = 0;
     for (name, test) in tests {
@@ -168,9 +173,18 @@ fn channels() -> Test {
         sent += 1;
     }
     ensure!(sent == 16);
+    let mut big = 0;
     ensure!(sys::send(a, b"x", None) == Err(Error::Limit));
     for i in 0..sent {
         ensure!(sys::recv(b, &mut buf, 0) == Ok((1, None)) && buf[0] == i);
+    }
+    // Large messages hit the limit on bytes first.
+    while sys::send(a, &[0; MAX_MESSAGE], None).is_ok() {
+        big += 1;
+    }
+    ensure!(big == 4);
+    for _ in 0..big {
+        ensure!(sys::recv(b, &mut buf, 0) == Ok((MAX_MESSAGE, None)));
     }
     // A message that does not fit stays for a second try.
     ensure!(sys::send(a, &[7; 100], None) == Ok(()));
@@ -244,9 +258,9 @@ fn nested_channels() -> Test {
         ensure!(sys::close(h) == Ok(()));
     }
 
-    // Each new end goes into the one before it, 300 deep.
+    // Each new end goes into the one before it, 120 deep.
     let (mut tail, head) = sys::channel().map_err(|_| "channel")?;
-    for _ in 0..300 {
+    for _ in 0..120 {
         let (next, inner) = sys::channel().map_err(|_| "channel")?;
         ensure!(sys::send(tail, b"", Some(inner)) == Ok(()));
         ensure!(sys::close(tail) == Ok(()));
@@ -355,6 +369,105 @@ fn fuzzing() -> Test {
         }
         ensure!(sys::close(p) == Ok(()));
         ensure!(status == Ok(0) || status == Ok(STATUS_KILLED));
+    }
+    Ok(())
+}
+
+fn evil(arg: &[u8], handles: &[Handle]) -> Result<Handle, &'static str> {
+    sys::spawn(SPAWNER, "evil", arg, handles).map_err(|_| "spawn")
+}
+
+fn stop(p: Handle) -> Test {
+    ensure!(sys::kill(p) == Ok(()));
+    ensure!(sys::wait(p, 5 * SECOND) == Ok(STATUS_KILLED));
+    ensure!(sys::close(p) == Ok(()));
+    Ok(())
+}
+
+/// Nothing one program leaves in the CPU is there for the next.
+fn leftovers() -> Test {
+    let p = evil(b"ac", &[])?;
+    sys::sleep_ms(50);
+    for _ in 0..20 {
+        ensure!(run("evil", b"readfs", &[]) == Ok(0));
+    }
+    stop(p)?;
+    ensure!(run("evil", b"align", &[]) == Ok(0));
+    Ok(())
+}
+
+/// Stop programs right as they go to sleep for good.
+fn late_stops() -> Test {
+    let (mine, theirs) = sys::channel().map_err(|_| "channel")?;
+    let mut buf = [0; 8];
+    for i in 0..200u32 {
+        let early = (i * 7 % 300) as u16;
+        let [lo, hi] = early.to_le_bytes();
+        let p = evil(&[b'r', b'a', b'c', b'e', lo, hi], &[theirs])?;
+        ensure!(sys::recv(mine, &mut buf, SECOND) == Ok((2, None)));
+        let at = sys::clock() + 4000 - (i % 40) as u64 * 10;
+        while sys::clock() < at {}
+        stop(p)?;
+    }
+    ensure!(sys::close(mine) == Ok(()) && sys::close(theirs) == Ok(()));
+    Ok(())
+}
+
+/// A program that fills the system with children takes them with it.
+fn orphans() -> Test {
+    let made = run("evil", b"orphans", &[SPAWNER]);
+    ensure!(matches!(made, Ok(n) if n > 40));
+    let give_up = sys::clock() + 2 * SECOND;
+    loop {
+        // Room for this many only if the orphans are gone.
+        let kids: Vec<_> = (0..40).map_while(|_| evil(b"sleep", &[]).ok()).collect();
+        let enough = kids.len() == 40;
+        for k in kids {
+            stop(k)?;
+        }
+        if enough {
+            return Ok(());
+        }
+        ensure!(sys::clock() < give_up);
+    }
+}
+
+/// Take all the memory programs can have, then make the kernel need some.
+fn exhaustion() -> Test {
+    for size in [&b"hogexit"[..], b"hog512", b"hog256"] {
+        ensure!(matches!(run("evil", size, &[]), Ok(n) if n < 200));
+    }
+    let mut all = Vec::new();
+    for _ in 0..8 {
+        all.push(evil(b"hoglate", &[])?);
+    }
+    for _ in 0..5 {
+        all.push(evil(b"eat", &[])?);
+    }
+    sys::sleep_ms(1500);
+    // Full, but still answering.
+    ensure!(sys::spawn(SPAWNER, "evil", b"sleep", &[]) == Err(Error::NoMemory));
+    for p in all {
+        stop(p)?;
+    }
+    ensure!(run("helper", b"", &[]) == Ok(0));
+    Ok(())
+}
+
+/// Trees of programs that start, message, stop and crash each other at random.
+fn chaos() -> Test {
+    for round in 0..3u8 {
+        let kids: Vec<_> = (0..3u8)
+            .filter_map(|i| evil(&[b'c', b'h', 2, round, i], &[SPAWNER]).ok())
+            .collect();
+        ensure!(kids.len() == 3);
+        for k in kids {
+            if sys::wait(k, 5 * SECOND).is_err() {
+                ensure!(sys::kill(k) == Ok(()));
+                ensure!(sys::wait(k, 5 * SECOND).is_ok());
+            }
+            ensure!(sys::close(k) == Ok(()));
+        }
     }
     Ok(())
 }

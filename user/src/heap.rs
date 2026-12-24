@@ -32,6 +32,10 @@ fn class(layout: &Layout) -> Option<usize> {
 
 unsafe impl GlobalAlloc for Heap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // Memory from the kernel is only page aligned.
+        if layout.align() > PAGE {
+            return null_mut();
+        }
         let Some(c) = class(&layout) else { return null_mut() };
         let s = &mut *self.0.get();
         let p = s.free[c];
@@ -41,18 +45,10 @@ unsafe impl GlobalAlloc for Heap {
         }
         let size = 1usize << (c as u32 + SMALLEST);
         if size >= CHUNK {
-            // Memory from the kernel is only page aligned.
-            if layout.align() > PAGE {
-                return null_mut();
-            }
             return sys::map(size).unwrap_or(null_mut());
         }
         let at = s.next.next_multiple_of(size);
         if s.end == 0 || at + size > s.end {
-            // The page alignment of a chunk covers every class up to a page.
-            if layout.align() > PAGE {
-                return null_mut();
-            }
             let Ok(p) = sys::map(CHUNK) else { return null_mut() };
             s.next = p as usize + size;
             s.end = p as usize + CHUNK;
