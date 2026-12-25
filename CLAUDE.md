@@ -21,13 +21,12 @@ An AI service turns what the user types into plans: by fixed rules, and with
 kernel/src/
   main.rs      entry point + the boot sequence timeline
   limine.rs    hand-rolled Limine boot protocol structs
-  canvas.rs    RGB backbuffer, integer blending, framebuffer blit
-  raster.rs    anti-aliased polygon rasteriser -> coverage masks
-  art.rs       ground, light, emblem baking
-  emblem.rs    GENERATED bat outline — see tools/gen_emblem.py
-  glyphs.rs    GENERATED font outlines — see tools/gen_font.py
-  font.rs      the system face: bakes glyph outlines at an optical size
-  theme.rs     Gotham palette — monochrome, no hue (see VISION.md)
+  splash.rs    what shows while the system starts, on its own thread
+  canvas.rs    the picture in memory, blending rows, framebuffer copy
+  raster.rs    coverage masks for `marks`
+  art.rs       the desktop's ground
+  font.rs      looks up type drawn ahead of time (kernel/art/type.bin)
+  theme.rs     the palette — monochrome, no hue (see VISION.md)
   time.rs      TSC clock, calibrated once against the PIT, and the tick
   sched.rs     threads, priorities with aging, preemption, sleep, park
   process.rs   processes: start, end, wait, kill
@@ -40,14 +39,13 @@ kernel/src/
   pci.rs       finding devices
   window.rs    windows as programs hold them: contents, events, limits
   desktop.rs   window management, dock, launcher, dialogs, pointer
-  desktop/plan.rs  the intent bar and the plan panel
+  desktop/plan.rs    the intent bar and the plan panel
+  desktop/motion.rs  windows and panels that move, at 60 frames a second
   ai.rs        checks, asks about, runs and logs what the AI service suggests
-  paint.rs     clipped drawing, text styles, damage, the pointer overlay
-  sprite.rs    3D models rendered to cached pictures
-  marks.rs     small shapes and pointers
+  paint.rs     clipped drawing, shadows, text, damage, the pointer overlay
+  sprite.rs    icons and the emblem, drawn ahead of time
+  marks.rs     small shapes, round corners and pointers
   stop.rs      the screen for when the kernel stops: no locks, no allocation
-  gallery.rs   every visual asset at once, for looking at (feature `gallery`)
-  models.rs    GENERATED 3D meshes — see tools/gen_models.py
   pic.rs       interrupt controllers
   input.rs     PS/2 keyboard and mouse, decoded into an event queue
   serial.rs    COM1 debug log, the `log!` macro
@@ -57,19 +55,21 @@ kernel/src/
   sync.rs      `Lock`: masks interrupts while held. `Mutex`: waits its turn
   mem/         frame allocator, page tables, heap, kernel stacks
   mathx.rs     the float helpers core doesn't provide
+kernel/art/    GENERATED type, icons and emblem — see tools/gen_art.py
 fs/            the filesystem, with host tests
 rules/         the planner that needs no model, with host tests
 abi/           numbers and types shared by the kernel and programs
 user/          the program library (`vos`), and programs in src/bin/
 boot/limine.conf
 scripts/build-iso.sh, scripts/run-qemu.sh
-tools/gen_emblem.py, tools/gen_font.py, tools/gen_models.py
+tools/gen_art.py, tools/gen_emblem.py, tools/fonts/
 docs/DESIGN.md, docs/UI.md
 ```
 
 Every file in `user/src/bin/` becomes a program in the boot image.
 
-`emblem.rs`, `glyphs.rs` and `models.rs` are generated — edit the tools, not the output.
+`kernel/art/*.bin`, `abi/src/advance.rs` and `tools/emblem.rs` are generated — edit the
+tools, not the output, and commit both.
 `gen_emblem.py` needs the reference artwork in the project root.
 
 ## Build and run
@@ -140,22 +140,17 @@ exhaustion. The pilot plan and design decisions are in `docs/DESIGN.md`.
   code goes behind `sync::Lock`, held briefly.
 - **The kernel is soft-float.** It uses no vector registers, so trap entry does
   not save them.
-- **The splash predates the heap.** Its buffers are `static`s in `.bss`, and its
-  masks come from a bump arena in `raster.rs`. New code can use `alloc`.
 - **Bootloader data dies early.** `mem::reclaim_bootloader` frees it. Copy
   anything you need from `limine.rs` before then.
 - **Pages are never writable and executable.** Build new mappings through
   `mem::paging`.
-- **No `std` float math.** `sqrt`, `exp`, `ceil` etc. live in `mathx.rs`.
-  Transcendentals are banned from per-frame loops — the splash has to stay
-  smooth under full CPU emulation, where a software `expf` per pixel is the
-  difference between 20 fps and 2.
-- **Per-pixel work is integer.** Floats are fine for timeline math, not for
-  loops that run over a million pixels.
-- **Type is strokes, not bitmaps.** The face is pen centre-lines swept by
-  `raster::bake_strokes`, baked per optical size. Weight is a parameter. When
-  editing glyphs, watch arc sweep: much past ~250 degrees and an arc closes up
-  visually — two such arcs made the first `S` render as an `8`.
+- **Animation has 16 ms a frame, without a GPU, in an emulator.** Draw whatever moves
+  once into `canvas::layer` and only copy it after that. Per-pixel work is integer,
+  two pixels at a time (`canvas::mix_row`). Floats are for things drawn once. Every
+  motion logs its frames: look at them after a change.
+- **Every pixel is grey.** Blending reads one channel and writes all three.
+- **Type is proportional.** Measure with `ui::measure`; only `MONO` has cells. What the
+  user is asked to allow is shown in `MONO`, where every character looks different.
 - **Don't trust the PIT for elapsed time.** Its counter wraps every ~55 ms. It
   calibrates the TSC once at boot, then only drives the periodic tick. Measure
   with `time::micros`, not `time::ticks`.

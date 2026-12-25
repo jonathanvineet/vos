@@ -129,15 +129,14 @@ impl App {
     fn draw(&mut self) -> sys::Result<()> {
         let (w, h) = self.size;
         let mut s = Scene::new();
-        s.fill([0, 0, SIDE, h], VOID);
-        s.fill([SIDE, 0, 1, h], STEEL);
+        s.fill([0, 0, SIDE, h], SLATE);
+        s.fill([SIDE, 0, 1, h], VOID);
         for (i, (label, path)) in PLACES.iter().enumerate() {
             let y = 8 + i as i32 * ROW;
             if *path == self.at {
-                s.fill([0, y, SIDE, ROW], IRON);
-                s.fill([0, y, 3, ROW], SIGNAL);
+                s.round([8, y, SIDE - 16, ROW], 6, STEEL);
             }
-            s.label(BODY, label, [16, y, SIDE - 20, ROW], LEFT, ICE);
+            s.label(BODY, label, [18, y, SIDE - 30, ROW], LEFT, if *path == self.at { SIGNAL } else { ICE });
         }
 
         for (i, label) in ACTIONS.iter().enumerate() {
@@ -151,7 +150,7 @@ impl App {
         head(&mut s, "Name", left, 200, LEFT);
         head(&mut s, "Size", size_at - 100, 100, RIGHT);
         head(&mut s, "Changed", date_at - 100, 100, RIGHT);
-        s.fill([SIDE + 1, TOOLS + HEAD_ROW - 1, w, 1], STEEL);
+        s.fill([left, TOOLS + HEAD_ROW - 2, w - left - 14, 1], IRON);
 
         let rows = self.rows();
         self.first = follow(self.first, self.selected, rows).min(self.list.len().saturating_sub(rows));
@@ -160,10 +159,8 @@ impl App {
             let y = TOOLS + HEAD_ROW + (i - self.first) as i32 * ROW;
             let (mut strong, mut weak) = (ICE, FOG);
             if i == self.selected {
-                let r = [SIDE + 6, y, w - SIDE - 16, ROW];
-                s.fill(r, if self.focused { ICE } else { IRON });
-                strong = if self.focused { VOID } else { ICE };
-                weak = strong;
+                s.round([SIDE + 8, y, w - SIDE - 20, ROW], 6, if self.focused { STEEL } else { IRON });
+                (strong, weak) = (SIGNAL, ICE);
             }
             let folder = st.folder != 0;
             let shown = format!("{n}{}", if folder { "/" } else { "" });
@@ -173,8 +170,8 @@ impl App {
             s.label(BODY, &text::when(st.changed, now), [date_at - 110, y, 110, ROW], RIGHT, weak);
         }
         if self.list.is_empty() {
-            s.model(icon::CAPSULE, 160, SIDE + (w - SIDE - 160) / 2, TOOLS + HEAD_ROW + 20);
-            s.label(BODY, "This folder is empty", [SIDE, TOOLS + HEAD_ROW + 190, w - SIDE, 20], CENTRE, ICE);
+            s.icon(icon::FILES, 96, SIDE + (w - SIDE - 96) / 2, TOOLS + HEAD_ROW + 50);
+            s.label(BODY, "This folder is empty", [SIDE, TOOLS + HEAD_ROW + 160, w - SIDE, 20], CENTRE, FOG);
         }
         let list_area = [SIDE, TOOLS + HEAD_ROW, w - SIDE, rows as i32 * ROW];
         scrollbar(&mut s, list_area, self.first, rows, self.list.len());
@@ -280,13 +277,13 @@ impl App {
         }
         let chosen = self.list.get(self.selected).map_or(String::new(), |(n, _)| n.clone());
         self.dialog = Some(match i {
-            0 => (Dialog::input(icon::CAPSULE, "Name of the new file", "", "Create file"), Asking::NewFile),
-            1 => (Dialog::input(icon::CAPSULE, "Name of the new folder", "", "Create folder"), Asking::NewFolder),
-            2 => (Dialog::input(icon::CAPSULE, "New name", &chosen, "Rename"), Asking::Rename(chosen)),
+            0 => (Dialog::input(icon::FILES, "Name of the new file", "", "Create file"), Asking::NewFile),
+            1 => (Dialog::input(icon::FILES, "Name of the new folder", "", "Create folder"), Asking::NewFolder),
+            2 => (Dialog::input(icon::FILES, "New name", &chosen, "Rename"), Asking::Rename(chosen)),
             _ => {
                 let lines = alloc::vec![join(&self.at, &chosen), String::from("This cannot be undone.")];
                 let title = format!("Delete {chosen}?");
-                (Dialog::ask(icon::GARGOYLE, title, lines, alloc::vec!["Keep", "Delete"]), Asking::Delete(chosen))
+                (Dialog::ask(icon::WARNING, title, lines, alloc::vec!["Keep", "Delete"]), Asking::Delete(chosen))
             }
         });
     }

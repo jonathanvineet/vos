@@ -30,12 +30,17 @@ impl Scene {
         self.push(kind::FILL, colour, 0, r);
     }
 
+    /// A rectangle with corners of this radius.
+    pub fn round(&mut self, r: [i32; 4], radius: u8, colour: u8) {
+        self.push(kind::FILL, colour, radius, r);
+    }
+
     pub fn frame(&mut self, r: [i32; 4], thickness: u8, colour: u8) {
         self.push(kind::FRAME, colour, thickness, r);
     }
 
-    pub fn model(&mut self, icon: u8, size: i32, x: i32, y: i32) {
-        self.push(kind::MODEL, SIGNAL, icon, [x, y, size, size]);
+    pub fn icon(&mut self, icon: u8, size: i32, x: i32, y: i32) {
+        self.push(kind::ICON, SIGNAL, icon, [x, y, size, size]);
     }
 
     /// One line, cut to fit `r` and centred in its height.
@@ -50,12 +55,12 @@ impl Scene {
 
     /// One line at `x`, `y`, as long as it needs to be.
     pub fn text(&mut self, style: u8, text: &str, x: i32, y: i32, colour: u8) {
-        self.label(style, text, [x, y, 0, METRICS[style as usize].2], LEFT, colour);
+        self.label(style, text, [x, y, 0, METRICS[style as usize].1], LEFT, colour);
     }
 }
 
 pub fn width(style: u8, text: &str) -> i32 {
-    text.chars().count() as i32 * METRICS[style as usize].1
+    (text.chars().map(|c| advance(style, if (' '..='~').contains(&c) { c as u8 } else { 0x7f })).sum::<i32>() + 15) / 16
 }
 
 pub struct Window(pub Handle);

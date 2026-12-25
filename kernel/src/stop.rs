@@ -1,27 +1,24 @@
 //! What the screen says when the kernel cannot go on.
 //!
 //! This runs from the panic handler and from fatal exceptions, when nothing can
-//! be relied on: it takes no locks, allocates nothing, and uses only what
-//! `prepare` baked during boot. Before that it does nothing, and the report is
-//! on the serial port alone.
+//! be relied on: it takes no locks, allocates nothing, and uses only what is in
+//! the kernel's image. Before `prepare` it does nothing, and the report is on the
+//! serial port alone.
 
 use crate::art;
-use crate::canvas::{clear_display, Canvas, Shared, View};
-use crate::font::Face;
+use crate::canvas::{self, clear_display, Canvas, Shared, View};
 use crate::limine::Framebuffer;
-use crate::raster::Mask;
-use crate::theme;
+use crate::paint::{rect, Painter, Rect};
+use crate::{sprite, theme};
+use vos_abi::ui::*;
 use core::cell::UnsafeCell;
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, Ordering};
 
 struct Kit {
     fb: Framebuffer,
-    size: (usize, usize),
-    offset: (usize, usize),
-    emblem: Mask,
-    head: Face,
-    body: Face,
+    size: Canvas,
+    view: View,
 }
 
 static KIT: Shared<Option<Kit>> = Shared(UnsafeCell::new(None));
@@ -39,16 +36,9 @@ pub struct Report<'a> {
     pub process: Option<&'a str>,
 }
 
-/// Bake what `show` needs. Call once, during boot.
-pub fn prepare(fb: &Framebuffer, c: &Canvas, view: &View, head: &Face, body: &Face) {
-    let kit = Kit {
-        fb: *fb,
-        size: (c.w, c.h),
-        offset: (view.ox, view.oy),
-        emblem: art::bake_emblem(240),
-        head: head.clone(),
-        body: body.clone(),
-    };
+/// Remember where the screen is. Call once, during boot.
+pub fn prepare(fb: &Framebuffer, c: &Canvas, view: &View) {
+    let kit = Kit { fb: *fb, size: *c, view: *view };
     // Safety: nothing reads it until READY is set.
     unsafe { *KIT.0.get() = Some(kit) };
     READY.store(true, Ordering::Release);
@@ -64,32 +54,30 @@ pub fn show(report: &Report) {
     }
     // Safety: READY was set, so it has been written, and never will be again.
     let Some(kit) = (unsafe { &*KIT.0.get() }) else { return };
-    let c = Canvas { w: kit.size.0, h: kit.size.1 };
-    let view = View { ox: kit.offset.0, oy: kit.offset.1 };
-    crate::canvas::back().fill(theme::VOID);
+    let (w, h) = (kit.size.w as i32, kit.size.h as i32);
+    canvas::back().fill(theme::BLACK);
+    let p = Painter::new(w, rect(0, 0, w, h));
 
-    // Laid out for 1280 x 800, and kept in the middle of anything else.
-    let mid = c.w as i32 / 2;
-    let y0 = (c.h as i32 - 800) / 2;
-    c.mask(&kit.emblem, mid - 120, y0 + 200 - kit.emblem.h as i32 / 2, theme::STEEL, 1.0);
-    kit.head.draw_centered(&c, "VOS has stopped", mid, y0 + 320, 1, theme::SIGNAL, 1.0);
-    for (y, line) in [
-        (356, "Something went wrong in the system itself. Unsaved work may be lost."),
-        (380, "Hold the power button to turn off, then start again."),
-    ] {
-        kit.body.draw_centered(&c, line, mid, y0 + y, 1, theme::ICE, 1.0);
-    }
+    // Laid out for 1280 x 800, and kept in the middle of anything else. The
+    // emblem stays where it was, with its light out.
+    let y0 = (h - 800) / 2;
+    let e = sprite::emblem();
+    p.sprite(&e, (w - e.w as i32) / 2, h * art::EMBLEM_Y as i32 / 80 - e.h as i32 / 2);
+    let line = |y, h| rect(0, y0 + y, w, h);
+    p.label(HEAD, b"VOS has stopped", line(464, 28), CENTRE, SIGNAL);
+    p.label(BODY, b"Something went wrong in the system itself. Unsaved work may be lost.", line(498, 18), CENTRE, ICE);
+    p.label(BODY, b"Hold the power button to turn off, then start again.", line(518, 18), CENTRE, ICE);
 
-    let (left, right) = (mid - 384, mid + 384);
-    c.rect(left, y0 + 432, right - left, 1, theme::STEEL, 1.0);
-    let mut y = y0 + 452;
+    let left = (w / 2 - 320).max(8);
+    let area: Rect = rect(left, y0 + 560, w - 2 * left, 5 * 24 + 20);
+    let mut y = area.y + 10;
     let mut row = |label: &str, value: Option<fmt::Arguments>| {
         let mut line = Line::new();
         // Formatting can only fail by running out of room, which `Line` shows.
         let _ = line.write_fmt(value.unwrap_or(format_args!("-")));
-        kit.body.draw(&c, label, left, y, 1, theme::FOG, 1.0);
-        kit.body.draw_right(&c, line.text(), right, y, 1, theme::ICE, 1.0);
-        y += kit.body.line as i32 + 4;
+        p.label(BODY, label.as_bytes(), rect(area.x + 16, y, 100, 24), LEFT, FOG);
+        p.label(MONO, line.text().as_bytes(), rect(area.x + 116, y, area.w - 132, 24), RIGHT, ICE);
+        y += 24;
     };
     row("Reason", report.reason);
     match report.address {
@@ -107,7 +95,10 @@ pub fn show(report: &Report) {
     row("Build", Some(format_args!("VOS {}", env!("CARGO_PKG_VERSION"))));
 
     clear_display(&kit.fb);
-    c.present(&kit.fb, &view);
+    for y in 0..kit.size.h {
+        let row = &canvas::back()[y * kit.size.w..][..kit.size.w];
+        canvas::put(&kit.fb, kit.view.ox, kit.view.oy + y, row);
+    }
 }
 
 /// One line of text, on the stack. What does not fit is cut, and ends in dots.
@@ -117,8 +108,8 @@ struct Line {
 }
 
 impl Line {
-    /// As many characters as fit beside the widest label.
-    const MAX: usize = 80;
+    /// More than fit beside a label.
+    const MAX: usize = 100;
 
     fn new() -> Line {
         Line { bytes: [0; Line::MAX], len: 0 }

@@ -150,11 +150,6 @@ unsafe fn read_calendar() -> Option<u64> {
     Some(days * 86_400 + h * 3600 + m * 60 + s)
 }
 
-/// Seconds since `init`, for animation. Loses precision after a few hours.
-pub fn now() -> f32 {
-    micros() as f32 / 1_000_000.0
-}
-
 /// Enable interrupts and check that ticks really arrive.
 pub fn start() -> bool {
     unsafe { core::arch::asm!("sti", options(nomem, nostack)) };

@@ -12,14 +12,14 @@ const DESKTOP: Handle = Handle(1);
 
 fn draw(w: i32, h: i32) -> Scene {
     let mut s = Scene::new();
-    s.model(icon::CAR, 160, (w - 160) / 2, 8);
-    s.label(HEAD, "VOS", [0, 172, w, 25], CENTRE, SIGNAL);
+    s.icon(icon::EMBLEM, 128, (w - 128) / 2, 22);
+    s.label(HEAD, "VOS", [0, 162, w, 28], CENTRE, SIGNAL);
     let version = concat!("Version ", env!("CARGO_PKG_VERSION"), ", pilot");
-    s.label(BODY, version, [0, 200, w, 18], CENTRE, FOG);
+    s.label(BODY, version, [0, 192, w, 18], CENTRE, FOG);
     s.label(BODY, "Say what you want done.", [0, 232, w, 18], CENTRE, ICE);
     s.label(BODY, "The system works out how, and asks before", [0, 250, w, 18], CENTRE, ICE);
     s.label(BODY, "anything that cannot be undone.", [0, 268, w, 18], CENTRE, ICE);
-    s.label(LABEL, "Esc to close", [0, h - 28, w, 16], CENTRE, FOG);
+    s.label(LABEL, "Esc to close", [0, h - 30, w, 16], CENTRE, FOG);
     s
 }
 

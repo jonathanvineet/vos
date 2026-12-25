@@ -12,7 +12,6 @@ desktop-test = []         # offer the test window in the launcher
 rogue-ai = []             # replace the AI service with a hostile one
 soak = []                 # report what is in use every two seconds
 keeper = []               # keep saving a file, for the power cut test
-gallery = []              # show every sprite, mark and text style after boot
 stop-fault = []           # fault once the splash has settled
 stop-panic = []           # panic once the splash has settled
 fault = []

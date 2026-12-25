@@ -36,12 +36,12 @@ keys 'Test window at 72,80' alt-up
 want 'Test window at 0,28 1280x700'
 want 'event 6 code 0 mods 0 at 1278,671'
 keys '1280x700' alt-up
-send 'at 1278,671' 'mouse_move -500 -308' # from the middle to the title bar
+send 'at 1278,671' 'mouse_move -400 -308' # from the middle to the title bar
 send 'at 1278,671' 'mouse_button 1'
 send 'at 1278,671' 'mouse_move 100 60'
 send 'at 1278,671' 'mouse_button 0'
 want 'Test window at 172,140 502x329'
-send 'at 172,140' 'mouse_move 433 316' # to the bottom right corner
+send 'at 172,140' 'mouse_move 333 316' # to the bottom right corner
 send 'at 172,140' 'mouse_button 1'
 send 'at 172,140' 'mouse_move 50 40'
 send 'at 172,140' 'mouse_button 0'

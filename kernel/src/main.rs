@@ -1,8 +1,7 @@
 //! VOS — an AI-native operating system. See VISION.md.
 //!
-//! Phase 1, step 0: bring up the framebuffer the bootloader handed us and play
-//! the boot sequence. There is no scheduler, no filesystem and no AI yet — when
-//! the sequence finishes the machine idles on the welcome frame.
+//! This brings the kernel up, checks each part while the splash shows how far it
+//! has got, and hands the screen to the desktop.
 
 #![no_std]
 #![no_main]
@@ -16,21 +15,15 @@ mod bridge;
 mod canvas;
 mod desktop;
 mod elf;
-mod emblem;
 mod files;
 mod font;
-#[cfg(feature = "gallery")]
-mod gallery;
 mod gdt;
-mod glyphs;
 mod input;
 mod io;
 mod limine;
 mod marks;
 mod mathx;
 mod mem;
-#[allow(dead_code)] // carries more than the kernel uses
-mod models;
 mod object;
 mod paint;
 mod pci;
@@ -39,6 +32,7 @@ mod process;
 mod raster;
 mod sched;
 mod serial;
+mod splash;
 mod sprite;
 mod stop;
 mod sync;
@@ -49,38 +43,6 @@ mod trap;
 mod window;
 
 use canvas::{Canvas, View};
-use font::Face;
-use mathx::{pulse, smoothstep};
-
-/// Layout, as fractions of the composition.
-mod layout {
-    pub const EMBLEM_W: f32 = 0.46; // of width
-    pub const EMBLEM_CY: f32 = 0.300; // of height
-    pub const WORD_Y: f32 = 0.500;
-    pub const WORD_CAP: f32 = 0.098;
-    pub const SUB_Y: f32 = 0.640;
-    pub const LOG_Y: f32 = 0.715;
-    pub const LOG_STEP: f32 = 0.038;
-    pub const RULE_Y: f32 = 0.906;
-    pub const COLUMN: f32 = 0.30; // half-width of the instrument column
-}
-
-/// The boot log: label, and when the line arrives. The status beside each is
-/// what actually happened; parts that do not exist yet say OFFLINE.
-const LOG: [(&str, f32); 5] = [
-    ("SYSTEM CORE", 5.60),
-    ("MEMORY MAP", 6.15),
-    ("CAPABILITY MANAGER", 6.70),
-    ("CONTEXT ENGINE", 7.25),
-    ("INTENT INTERFACE", 7.80),
-];
-
-/// When the boot sequence has finished arriving, in seconds.
-const SETTLED: f32 = 9.6;
-
-/// How long it stays before the desktop appears.
-const HOLD: f32 = 1.0;
-
 const KERNEL_STACK: u64 = 128 * 1024;
 
 /// What `kmain` hands to `start` across the stack switch.
@@ -103,7 +65,6 @@ pub extern "C" fn kmain() -> ! {
     }
     let core_ok = trap::self_test();
     log!("cpu: tables loaded, exception test {}", if core_ok { "passed" } else { "FAILED" });
-
 
     let fb = match limine::framebuffer() {
         Some(fb) => fb,
@@ -175,24 +136,6 @@ extern "C" fn start() -> ! {
     log!("time: tick test {}", if ticking { "passed" } else { "FAILED" });
 
     sched::init(sched::HIGH);
-    let threads_ok = match sched::self_test() {
-        Ok(()) => true,
-        Err(e) => {
-            log!("threads: self-test FAILED: {}", e);
-            false
-        }
-    };
-    log!("threads: self-test {}", if threads_ok { "passed" } else { "FAILED" });
-
-    files::init();
-    let user_ok = check_user_mode();
-    log!("user: isolation test {}", if user_ok { "passed" } else { "FAILED" });
-
-    #[cfg(feature = "keeper")]
-    process::spawn("keeper", b"", all_handles(), None).expect("starting the keeper");
-
-    canvas::clear_display(fb);
-
     // Use the display whole if it fits, otherwise centre a viewport in it.
     let c = Canvas {
         w: (fb.width as usize).min(canvas::MAX_W),
@@ -202,87 +145,63 @@ extern "C" fn start() -> ! {
         ox: (fb.width as usize - c.w) / 2,
         oy: (fb.height as usize - c.h) / 2,
     };
-
-    // --- bake everything that never changes ---------------------------------
-    let emblem = art::bake_emblem((c.w as f32 * layout::EMBLEM_W) as usize & !1);
-    let ecx = c.w as f32 * 0.5;
-    let ecy = c.h as f32 * layout::EMBLEM_CY;
-
-    // Three optical sizes of one face. The display cut is set much heavier so
-    // the wordmark holds its own against the emblem.
-    let word_cap = (c.h as f32 * layout::WORD_CAP) as usize;
-    let display = Face::bake(word_cap, word_cap as f32 * 0.165);
-    let sub = Face::bake((c.h / 40).max(9), (c.h as f32 / 40.0).max(9.0) * 0.11);
-    let small = Face::bake((c.h / 52).max(8), (c.h as f32 / 52.0).max(8.0) * 0.115);
-
-    art::bake_background(&c);
-    art::bake_glow(&c, ecx, ecy);
-
-    let scene = Scene {
-        emblem,
-        ecx,
-        ecy,
-        display,
-        sub,
-        small,
-        status: [
-            if core_ok && threads_ok && ticking && keyboard && mouse { "ONLINE" } else { "FAULT" },
-            if mem_ok { "ONLINE" } else { "FAULT" },
-            if user_ok { "ONLINE" } else { "FAULT" },
-            "OFFLINE",
-            "OFFLINE",
-        ],
-    };
-
-    // The desktop's type and marks, and the screen for when the kernel stops.
-    let begin = time::micros();
-    let fonts = paint::Type::bake();
-    let faces = time::micros() - begin;
+    canvas::clear_display(fb);
     marks::bake();
-    stop::prepare(fb, &c, &view, &fonts.faces[3], &fonts.faces[1]);
-    let all = time::micros() - begin;
-    let (used, size) = raster::arena();
-    log!("display: text baked in {} us, marks in {} us, arena {} of {} KB", faces, all - faces, used / 1024, size / 1024);
+    stop::prepare(fb, &c, &view);
+    splash::begin(fb, &c, &view);
+    splash::progress(40);
+    let threads_ok = match sched::self_test() {
+        Ok(()) => true,
+        Err(e) => {
+            log!("threads: self-test FAILED: {}", e);
+            false
+        }
+    };
+    log!("threads: self-test {}", if threads_ok { "passed" } else { "FAILED" });
 
-    let mut t0 = time::now();
-    let mut settled = false;
-    loop {
-        while let Some(event) = input::next() {
-            #[cfg(feature = "input-log")]
-            log!("event: {:?}", event);
-            // Any key skips to the end of the sequence.
-            if let input::Event::Key { down: true, .. } = event {
-                if !settled {
-                    t0 = time::now() - SETTLED;
-                }
-            }
-        }
-        let t = time::now() - t0;
-        render(&c, t, &scene);
-        c.present(fb, &view);
-        sched::sleep_ms(4); // let everything else run between frames
-        if !settled && t >= SETTLED {
-            settled = true;
-            log!("boot: sequence complete");
-            #[cfg(feature = "stop-fault")]
-            unsafe {
-                core::ptr::read_volatile(0xffff_ffff_0000_0000 as *const u8);
-            }
-            #[cfg(feature = "stop-panic")]
-            assert!(!settled, "deliberate panic, for the boot tests");
-            #[cfg(feature = "gallery")]
-            gallery::run(&c, fb, &view, &fonts.faces);
-        }
-        if t >= SETTLED + HOLD {
-            break;
-        }
+    splash::progress(110);
+    files::init();
+    splash::progress(180);
+    let user_ok = check_user_mode();
+    log!("user: isolation test {}", if user_ok { "passed" } else { "FAILED" });
+
+    #[cfg(feature = "keeper")]
+    process::spawn("keeper", b"", all_handles(), None).expect("starting the keeper");
+
+    let parts = [
+        ("processor", core_ok),
+        ("memory", mem_ok),
+        ("clock", ticking),
+        ("scheduler", threads_ok),
+        ("keyboard", keyboard),
+        ("mouse", mouse),
+        ("program isolation", user_ok),
+    ];
+    let failed: alloc::vec::Vec<&str> = parts.iter().filter(|(_, ok)| !ok).map(|(name, _)| *name).collect();
+    splash::finish((!failed.is_empty()).then(|| alloc::format!("Did not pass its check: {}", failed.join(", "))));
+    while !splash::over() {
+        drain();
+        sched::sleep_ms(8);
     }
-    let begin = time::micros();
-    art::ground(&c);
-    log!("display: ground baked in {} us", time::micros() - begin);
+    drain();
+    log!("boot: sequence complete");
+    #[cfg(feature = "stop-fault")]
+    unsafe {
+        core::ptr::read_volatile(0xffff_ffff_0000_0000 as *const u8);
+    }
+    #[cfg(feature = "stop-panic")]
+    assert!(!splash::over(), "deliberate panic, for the boot tests");
     bridge::init();
     ai::init();
-    desktop::run(fb, &c, &view, &fonts)
+    desktop::run(fb, &c, &view)
+}
+
+/// Nothing is listening yet, so what was typed does not count.
+fn drain() {
+    while let Some(_event) = input::next() {
+        #[cfg(feature = "input-log")]
+        log!("event: {:?}", _event);
+    }
 }
 
 /// Everything there is to give: for programs the kernel starts itself.
@@ -414,142 +333,6 @@ fn check_user_mode() -> bool {
             log!("user: init ended with {:?}", other);
             false
         }
-    }
-}
-
-struct Scene {
-    emblem: raster::Mask,
-    ecx: f32,
-    ecy: f32,
-    display: Face,
-    sub: Face,
-    small: Face,
-    status: [&'static str; 5],
-}
-
-fn render(c: &Canvas, t: f32, s: &Scene) {
-    // Ground and light, in one pass.
-    let mut beam = smoothstep(0.60, 2.60, t) * 0.88;
-    beam *= 1.0 - 0.50 * pulse(1.05, 1.16, t);
-    beam *= 1.0 - 0.34 * pulse(1.44, 1.54, t);
-    if t > SETTLED {
-        // Settle into a slow breath once the sequence is done.
-        let phase = ((t - SETTLED) * 0.5) % 2.0;
-        let b = if phase < 1.0 { phase } else { 2.0 - phase };
-        beam *= 0.93 + 0.07 * b;
-    }
-    art::compose_base(c, beam, smoothstep(0.30, 1.60, t));
-
-    // --- emblem -------------------------------------------------------------
-    let ex = (s.ecx - s.emblem.w as f32 * 0.5) as i32;
-    let ey = (s.ecy - s.emblem.h as f32 * 0.5) as i32;
-    let e_in = smoothstep(1.30, 3.00, t);
-    if e_in > 0.0 {
-        // The reveal opens outward from the centre line.
-        let reach = smoothstep(1.30, 3.20, t);
-        let sweep = smoothstep(3.05, 4.20, t);
-        let sweep_amt = 1.0 - smoothstep(3.95, 4.45, t);
-
-        c.mask_shaded(&s.emblem, ex, ey, e_in, |u, _v| {
-            let from_centre = mathx::fabs(u - 0.5) * 2.0;
-            if from_centre > reach {
-                return theme::VOID;
-            }
-            // A silhouette in front of the light: near-black, except where the
-            // sweep catches an edge on its way past.
-            let band = 1.0 - (mathx::fabs(u - sweep) * 4.5).min(1.0);
-            let base = theme::mix(theme::VOID, theme::STEEL, 0.16);
-            theme::mix(base, theme::SIGNAL, band * band * 0.80 * sweep_amt)
-        });
-    }
-
-    // --- wordmark -----------------------------------------------------------
-    let w_in = smoothstep(3.40, 4.30, t);
-    if w_in > 0.0 {
-        let track = (s.display.cap as f32 * 0.16) as i32;
-        s.display.draw_centered(
-            c,
-            "VOS",
-            (c.w / 2) as i32,
-            (c.h as f32 * layout::WORD_Y) as i32,
-            track,
-            theme::SIGNAL,
-            w_in,
-        );
-    }
-
-    // --- subtitle -----------------------------------------------------------
-    let s_in = smoothstep(4.20, 5.10, t);
-    if s_in > 0.0 {
-        // Tracking closes as it resolves.
-        let track = (s.sub.cap as f32 * (0.62 - 0.34 * s_in)) as i32;
-        s.sub.draw_centered(
-            c,
-            "AI-NATIVE OPERATING SYSTEM",
-            (c.w / 2) as i32,
-            (c.h as f32 * layout::SUB_Y) as i32,
-            track,
-            theme::FOG,
-            s_in * 0.95,
-        );
-    }
-
-    // --- instrument column --------------------------------------------------
-    let col = (c.w as f32 * layout::COLUMN) as i32;
-    let left = (c.w / 2) as i32 - col;
-    let right = (c.w / 2) as i32 + col;
-
-    for (i, ((label, start), status)) in LOG.iter().zip(s.status).enumerate() {
-        let a = smoothstep(*start, *start + 0.45, t);
-        if a <= 0.0 {
-            continue;
-        }
-        let y = (c.h as f32 * (layout::LOG_Y + i as f32 * layout::LOG_STEP)) as i32;
-        s.small.draw(c, label, left, y, 1, theme::FOG, a * 0.95);
-        // The status cools from bright to settled over the half-second after
-        // it lands, so the eye is drawn to whichever line just changed.
-        let heat = 1.0 - smoothstep(*start + 0.15, *start + 0.90, t);
-        s.small.draw_right(
-            c,
-            status,
-            right,
-            y,
-            1,
-            theme::mix(theme::ICE, theme::SIGNAL, heat),
-            a,
-        );
-    }
-
-    // A hairline that fills as the sequence completes, rather than a bar.
-    let p = smoothstep(5.40, 8.60, t);
-    if p > 0.0 {
-        let y = (c.h as f32 * layout::RULE_Y) as i32;
-        c.rect(left, y, (right - left) as i32, 1, theme::STEEL, 0.55);
-        c.rect(left, y, ((right - left) as f32 * p) as i32, 1, theme::ICE, 0.95);
-    }
-
-    // --- welcome ------------------------------------------------------------
-    let hello = smoothstep(8.70, 9.60, t);
-    if hello > 0.0 {
-        s.sub.draw_centered(
-            c,
-            "SPEAK YOUR INTENT",
-            (c.w / 2) as i32,
-            (c.h as f32 * (layout::RULE_Y + 0.024)) as i32,
-            (s.sub.cap as f32 * 0.30) as i32,
-            theme::ICE,
-            hello,
-        );
-    }
-
-    // Build stamps, held quiet in the corners.
-    let stamp = smoothstep(1.00, 2.00, t) * 0.75;
-    if stamp > 0.0 {
-        let m = (c.w as f32 * 0.035) as i32;
-        let y = (c.h as f32 * 0.955) as i32;
-        s.small.draw(c, "VOS 0.1.0", m, y, 1, theme::STEEL, stamp);
-        s.small
-            .draw_right(c, "PHASE 1 / BOOT", c.w as i32 - m, y, 1, theme::STEEL, stamp);
     }
 }
 

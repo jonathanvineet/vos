@@ -180,8 +180,8 @@ application.
 
 ## Visual Identity
 
-VOS wears a **Gotham** aesthetic: true black grounds, neutral greys, the bat
-emblem, and a single soft light behind it. The frame holds one object. Earlier
+VOS wears a **Gotham** aesthetic with the calm of macOS: graphite grounds, neutral
+greys, the bat emblem in black satin metal, and a single soft light behind it. The frame holds one object. Earlier
 cuts had a city skyline and a projector beam along the bottom; both competed
 with the emblem and were cut.
 
@@ -191,23 +191,22 @@ against it here: a Bat-signal is a carbon-arc lamp throwing white light, and a
 searchlight with a colour temperature would be a different object. Black, grey,
 white; contrast does the work that colour usually would.
 
-    INK    #000000   ground
-    COAL   #0E0E0E   sky
-    ASH    #181818   upper sky
-    STEEL  #4A4A4A   rules, brackets, structure
-    SMOKE  #8C8C8C   secondary text
-    BONE   #D2D2D2   primary text
-    ARC    #F4F4F4   highlight, the light itself
+    VOID   #0D0D0D   fields
+    COAL   #1E1E1E   windows
+    SLATE  #2A2A2A   title bars, the shelf
+    IRON   #3C3C3C   buttons
+    STEEL  #4E4E4E   selection
+    FOG    #9E9E9E   secondary text
+    ICE    #E2E2E2   primary text
+    SIGNAL #FCFCFC   highlight, the light itself
 
 The emblem is traced from reference artwork rather than drawn by hand; see
 `tools/gen_emblem.py`.
 
-Type is one monoline geometric sans, defined as pen centre-lines and baked at
-each optical size it is needed in (`tools/gen_font.py`). Weight is a parameter,
-so the display cut of the wordmark and the small instrument face are the same
-design at different pen widths. It is monospaced on purpose — the boot screen
-is an instrument readout and its columns line up. Hierarchy comes from size,
-weight and *tracking*, not from a second family.
+Type is Inter, and JetBrains Mono for whatever is exact: code, paths, the terminal.
+Hierarchy comes from size and weight. Icons are plain white symbols on graphite;
+nothing in the interface may look like a toy. Everything that moves does so at 60
+frames a second. `docs/UI.md` has the numbers.
 
 Canonical palette lives in `kernel/src/theme.rs`. Everything the user sees —
 boot splash, shell, window manager — should read as the same system.

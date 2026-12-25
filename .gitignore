@@ -5,3 +5,4 @@
 
 # Fetched by scripts/get-model.sh
 /models/
+__pycache__/

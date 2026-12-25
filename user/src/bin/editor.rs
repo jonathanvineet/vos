@@ -16,7 +16,6 @@ use vos::{sys, Error, FOREVER};
 vos::main!(main);
 
 const GUTTER: i32 = 48;
-const CELL: i32 = 8;
 const ROW: i32 = 18;
 const STATUS: i32 = 24;
 const MAX_FILE: usize = 512 * 1024;
@@ -155,7 +154,7 @@ impl App {
 
     fn save(&mut self, close: bool, anyway: bool) {
         if self.path.is_empty() {
-            let d = Dialog::input(icon::BATARANG, "Save in /home as", "", "Save");
+            let d = Dialog::input(icon::EDITOR, "Save in /home as", "", "Save");
             self.dialog = Some((d, Asking::Where(close)));
             return;
         }
@@ -166,7 +165,7 @@ impl App {
                 String::from("Saving replaces those changes."),
             ];
             let title = format!("{} has changed", name(&self.path));
-            let d = Dialog::ask(icon::BATARANG, title, lines, alloc::vec!["Keep editing", "Replace it"]);
+            let d = Dialog::ask(icon::EDITOR, title, lines, alloc::vec!["Keep editing", "Replace it"]);
             self.dialog = Some((d, Asking::Changed(close)));
             return;
         }
@@ -187,7 +186,7 @@ impl App {
         }
         let what = if self.path.is_empty() { "this document" } else { name(&self.path) };
         let d = Dialog::ask(
-            icon::BATARANG,
+            icon::EDITOR,
             format!("Save changes to {what}?"),
             alloc::vec![String::from("They are lost if you do not save them.")],
             alloc::vec!["Keep editing", "Discard", "Save"],
@@ -405,15 +404,14 @@ impl App {
         self.first = follow(self.first, self.row, rows);
         self.left = follow(self.left, self.col, columns);
         let mut s = Scene::new();
-        s.fill([0, 0, GUTTER, h - STATUS], VOID);
         for (i, line) in self.lines.iter().enumerate().skip(self.first).take(rows) {
             let y = (i - self.first) as i32 * ROW;
             let here = i == self.row;
             if here {
-                s.fill([GUTTER, y, w - GUTTER, ROW], SLATE);
+                s.round([GUTTER - 2, y, w - GUTTER - 10, ROW], 4, SLATE);
             }
             let number = format!("{}", i + 1);
-            s.label(BODY, &number, [0, y, GUTTER - 8, ROW], RIGHT, if here { ICE } else { FOG });
+            s.label(MONO, &number, [0, y, GUTTER - 8, ROW], RIGHT, if here { ICE } else { FOG });
             let shown: String =
                 line.iter().skip(self.left).take(columns).map(|&c| if c == '\t' { ' ' } else { c }).collect();
             // Headings stand out and comments step back.
@@ -423,7 +421,7 @@ impl App {
                 Some('/') if line.windows(2).any(|p| p == ['/', '/']) => FOG,
                 _ => ICE,
             };
-            s.text(BODY, &shown, GUTTER + 6, y, colour);
+            s.text(MONO, &shown, GUTTER + 6, y, colour);
             if here {
                 let x = GUTTER + 6 + (self.col - self.left) as i32 * CELL;
                 s.fill([x - 1, y + 1, 2, ROW - 2], SIGNAL);
@@ -431,8 +429,8 @@ impl App {
         }
         scrollbar(&mut s, [0, 0, w, h - STATUS], self.first, rows, self.lines.len());
         let y = h - STATUS;
-        s.fill([0, y, w, STATUS], VOID);
-        s.fill([0, y, w, 1], STEEL);
+        s.fill([0, y, w, STATUS], SLATE);
+        s.fill([0, y, w, 1], VOID);
         let state = match (&self.note, self.dirty) {
             (Some(n), _) => n.as_str(),
             (None, true) => "Not saved. Ctrl+S saves",

@@ -110,9 +110,9 @@ def history(v):
     v.ask("delete shop")
     v.run_plan(2)
     v.want("waiting for an answer")
-    v.click(1242, 758)
-    for x in (920, 940, 980):
-        v.click(x, 660)
+    v.click(1108, 762)
+    for x in (860, 900, 940):
+        v.click(x, 640)
     v.never("approved by you", "#2 step 1 refused")
 
 
@@ -296,8 +296,8 @@ def title(v):
     v.open("terminal", "Terminal")
     v.type("run hostile title")
     v.want("opened TTTT")
-    v.click(140, 560)
-    v.click(90, 560)
+    for _ in range(3):  # the list of windows, open and closed
+        v.click(293, 562)
     v.open("about", "About")
 
 

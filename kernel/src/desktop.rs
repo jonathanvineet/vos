@@ -2,20 +2,20 @@
 //! thread owns all of it. `docs/UI.md` has the numbers.
 //!
 //! Programs cannot hold it up. It never waits for them, their drawing was
-//! checked and bounded when they sent it, and between frames it always sleeps
-//! at least as long as the frame took.
+//! checked and bounded when they sent it, and it always leaves time between frames.
 
-use crate::canvas::{Canvas, View};
+use crate::canvas::{self, Canvas, View};
 use crate::input::{self, Key, Mods};
 use crate::limine::Framebuffer;
 use crate::marks::{self, Mark};
 use crate::object::{Handle, Object};
-use crate::paint::{self, rect, width, Damage, Painter, Pointer, Rect, Type};
+use crate::paint::{self, rect, width, Corners, Damage, Painter, Pointer, Rect};
 use crate::process::{self, Process};
 use crate::sprite::{self, Icon};
 use crate::window::{self, Scene, Window};
 use crate::sync::Lock;
-use crate::{bridge, files, log, mem, sched, time};
+use crate::splash::{ease, next_frame, FRAME_US};
+use crate::{bridge, files, log, sched, time};
 use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::String;
@@ -24,7 +24,10 @@ use alloc::vec::Vec;
 use vos_abi::ui::*;
 use vos_abi::{Error, STATUS_FAULT, STATUS_KILLED};
 
+mod motion;
 mod plan;
+
+use motion::{Motion, Picture};
 
 const BAR: i32 = 28;
 const DOCK: i32 = 72;
@@ -34,13 +37,18 @@ const MIN: (i32, i32) = (320, 200);
 const GRAB: i32 = 6;
 /// How much of a title bar must stay on the screen.
 const KEEP: i32 = 64;
-const FRAME_US: u64 = 16_000;
 const DOUBLE_CLICK_US: u64 = 400_000;
 const NOTE_US: u64 = 6_000_000;
 const MAX_NOTES: usize = 32;
 const MAX_INTENT: usize = 300;
-const TURN_FRAMES: usize = 24;
-const TURN_US: u64 = 100_000;
+/// Corners of windows, of panels, and of the shelf.
+const ROUND: i32 = 10;
+const PANEL: i32 = 14;
+const SHELF: i32 = 18;
+/// Apps in a row of the launcher.
+const COLUMNS: usize = 5;
+/// How long a new window may take to say what is in it before it shows anyway.
+const PATIENCE_US: u64 = 250_000;
 
 /// A program the launcher offers.
 struct App {
@@ -57,22 +65,25 @@ static APPS: &[App] = &[
         title: "Terminal",
         about: "Type commands",
         program: "terminal",
-        icon: Icon::Console,
+        icon: Icon::Terminal,
         extra: &[Object::System, Object::Spawner],
     },
-    App { title: "Files", about: "Browse and organise", program: "files", icon: Icon::Capsule, extra: &[] },
-    App { title: "Editor", about: "Write and edit text", program: "editor", icon: Icon::Batarang, extra: &[] },
+    App { title: "Files", about: "Browse and organise", program: "files", icon: Icon::Files, extra: &[] },
+    App { title: "Editor", about: "Write and edit text", program: "editor", icon: Icon::Editor, extra: &[] },
     App {
         title: "System monitor",
         about: "Watch what is running",
         program: "monitor",
-        icon: Icon::Gargoyle,
+        icon: Icon::Monitor,
         extra: &[Object::System],
     },
-    App { title: "About VOS", about: "What this system is", program: "about", icon: Icon::Car, extra: &[] },
+    App { title: "About VOS", about: "What this system is", program: "about", icon: Icon::Emblem, extra: &[] },
     #[cfg(feature = "desktop-test")]
     App { title: "Test window", about: "For tests", program: "uitest", icon: Icon::Emblem, extra: &[] },
 ];
+
+/// Those that are always on the shelf, in this order.
+const PINNED: [&str; 4] = ["files", "terminal", "editor", "monitor"];
 
 /// Apps that may run at once, and how many of those other programs may open, so
 /// that they cannot keep the user from opening one.
@@ -111,8 +122,8 @@ struct Win {
     /// Where it was before it was maximised or put on one half.
     restore: Option<Rect>,
     minimised: bool,
-    /// Counts up, for the order in the dock.
-    number: i32,
+    /// When it was opened, until it has something to show.
+    blank: Option<u64>,
 }
 
 impl Win {
@@ -120,9 +131,13 @@ impl Win {
         let r = self.rect;
         rect(r.x + 1, r.y + TITLE, r.w - 2, r.h - TITLE - 1)
     }
-    /// Minimise, maximise and close: 0, 1, 2.
+    /// Close, minimise and maximise: 0, 1, 2.
     fn control(&self, i: i32) -> Rect {
-        rect(self.rect.right() - 1 - (3 - i) * TITLE, self.rect.y, TITLE, TITLE)
+        rect(self.rect.x + 9 + i * 20, self.rect.y, 20, TITLE)
+    }
+    /// It is open and has not been put away.
+    fn there(&self) -> bool {
+        !self.minimised && self.blank.is_none()
     }
 }
 
@@ -143,7 +158,7 @@ enum Grab {
     Size([bool; 4]),
 }
 
-/// A window being moved or sized. Only its outline shows until it is let go.
+/// A window being moved or sized. It follows the pointer.
 struct Drag {
     window: Arc<Window>,
     grab: Grab,
@@ -152,23 +167,24 @@ struct Drag {
     start: Option<(i32, i32)>,
     now: Rect,
     moved: bool,
+    /// Where it will go if it is let go here.
+    hint: Option<Rect>,
+    /// For the log: frames so far, the slowest, when it began, and all together.
+    frames: (u64, u64, u64, u64),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Tile {
     Launcher,
-    Window(usize),
-    More,
+    /// One of `APPS`.
+    App(usize),
+    Windows,
     Notes,
 }
 
 struct Launcher {
     search: String,
     selected: usize,
-    /// The selected model turning, baked one frame at a time.
-    turn: Vec<sprite::Sprite>,
-    of: Option<usize>,
-    since: u64,
 }
 
 /// The app that stopped working, and which button has the focus.
@@ -193,17 +209,6 @@ struct Switcher {
     stays: bool,
 }
 
-/// An outline on its way between a window and the dock.
-struct Zoom {
-    from: Rect,
-    to: Rect,
-    since: u64,
-    time: u64,
-    /// Shown once the outline has arrived.
-    window: Option<Arc<Window>>,
-    now: Rect,
-}
-
 struct Desk {
     w: i32,
     h: i32,
@@ -220,7 +225,11 @@ struct Desk {
     hover: Option<Hover>,
     launcher: Option<Launcher>,
     switcher: Option<Switcher>,
-    zoom: Option<Zoom>,
+    motion: Option<Motion>,
+    /// What the layer shows, where in it, and whether that is out of date.
+    apart: Option<Picture>,
+    source: Rect,
+    redraw: bool,
     /// Until then, nothing is said about apps that programs could not open.
     quiet_until: u64,
     /// The key that is down, and whether this is a repeat of it.
@@ -239,9 +248,6 @@ struct Desk {
     running: Vec<(usize, Vec<u8>, Arc<Process>)>,
     opened: i32,
     clock: String,
-    cpu: String,
-    memory: String,
-    load: (u64, u64),
     damage: Damage,
 }
 
@@ -268,22 +274,26 @@ fn event(kind: u32, code: u32, mods: u32, x: i32, y: i32) -> Event {
 }
 
 /// Take over the screen. `fb`, `c` and `view` are the splash's.
-pub fn run(fb: &Framebuffer, c: &Canvas, view: &View, fonts: &Type) -> ! {
+pub fn run(fb: &Framebuffer, c: &Canvas, view: &View) -> ! {
     let me = sched::current();
     window::attach(me);
     input::attach(me);
     let (w, h) = (c.w as i32, c.h as i32);
     let mut d = Desk::new(w, h);
-    d.damage.add(rect(0, 0, w, h));
     d.every_second();
+    d.damage.take();
+    d.appear(fb, view);
     log!("desktop: ready");
     let mut next_second = 0;
     let mut next_blink = 0;
     let mut slowest = 0;
+    let mut due = 0;
     loop {
         let begin = time::micros();
         let was = d.pointer.area();
         while let Some(e) = input::next() {
+            #[cfg(feature = "input-log")]
+            log!("event: {:?}", e);
             match e {
                 input::Event::Key { key, down, mods } => d.key(key, down, mods),
                 input::Event::Mouse { dx, dy, wheel, buttons } => d.mouse(dx, dy, wheel, buttons),
@@ -304,8 +314,7 @@ pub fn run(fb: &Framebuffer, c: &Canvas, view: &View, fonts: &Type) -> ! {
             }
         }
         d.expire_notes(begin);
-        d.turn_model(begin);
-        d.move_zoom();
+        d.move_on();
         d.choose_pointer();
 
         let size = (w, h);
@@ -314,7 +323,7 @@ pub fn run(fb: &Framebuffer, c: &Canvas, view: &View, fonts: &Type) -> ! {
             if r.is_empty() {
                 continue;
             }
-            d.paint(&Painter { w, clip: r, fonts });
+            d.paint(&Painter::new(w, r));
             paint::present(fb, view, size, r, &d.pointer);
         }
         let is = d.pointer.area();
@@ -324,17 +333,22 @@ pub fn run(fb: &Framebuffer, c: &Canvas, view: &View, fonts: &Type) -> ! {
             }
         }
 
-        // Leave the machine to others for at least as long as this took.
         let took = time::micros() - begin;
         if took > slowest && took > 50_000 {
             slowest = took;
             log!("desktop: slowest frame so far {} ms", took / 1000);
         }
-        let busy = d.turning();
-        sched::sleep_us(FRAME_US.saturating_sub(took).max(took));
-        if !busy {
-            let wake = next_second.min(next_blink).min(d.next_note());
-            sched::park_until(wake);
+        if d.moving() {
+            // Evenly, but always with some time for everyone else.
+            d.count_frame(took);
+            due = (due + FRAME_US).max(begin + took + took / 4);
+            due = due.min(begin + took + FRAME_US);
+            sched::sleep_us(due - begin - took);
+        } else {
+            // Leave the machine to others for at least as long as this took.
+            sched::sleep_us((FRAME_US / 2).max(took));
+            sched::park_until(next_second.min(next_blink).min(d.next_note()).min(d.next_blank()));
+            due = time::micros();
         }
     }
 }
@@ -355,7 +369,10 @@ impl Desk {
             hover: None,
             launcher: None,
             switcher: None,
-            zoom: None,
+            motion: None,
+            apart: None,
+            source: Rect::default(),
+            redraw: false,
             quiet_until: 0,
             held: None,
             repeated: false,
@@ -371,9 +388,6 @@ impl Desk {
             running: Vec::new(),
             opened: 0,
             clock: String::new(),
-            cpu: String::new(),
-            memory: String::new(),
-            load: sched::load(),
             damage: Damage::default(),
         }
     }
@@ -389,40 +403,48 @@ impl Desk {
     fn dock(&self) -> Rect {
         rect(0, self.h - DOCK, self.w, DOCK)
     }
+    /// The floating shelf along the bottom.
+    fn shelf(&self) -> Rect {
+        let w = (self.w - 24).min(1000);
+        rect((self.w - w) / 2, self.h - 66, w, 58)
+    }
+    /// Where the user says what they want.
     fn bar(&self) -> Rect {
-        let w = (self.w - 560).min(720);
-        rect((self.w - w) / 2, self.h - 64, w, 44)
+        let s = self.shelf();
+        rect(s.x + 318, s.y + 9, s.w - 318 - 66, 40)
     }
 
-    /// Windows in the dock keep the order they were opened in.
     fn tiles(&self) -> Vec<(Tile, Rect)> {
-        let at = |x| rect(x, self.h - 64, 44, 44);
-        let mut list = alloc::vec![(Tile::Launcher, at(16))];
-        let n = self.wins.len();
-        let shown = if n > 4 { 3 } else { n };
-        let mut order: Vec<usize> = (0..n).collect();
-        order.sort_by_key(|&i| self.wins[i].number);
-        for (slot, &i) in order.iter().take(shown).enumerate() {
-            list.push((Tile::Window(i), at(68 + 52 * slot as i32)));
+        let s = self.shelf();
+        let at = |i: usize| rect(s.x + 9 + 50 * i as i32, s.y + 7, 44, 44);
+        let mut list = alloc::vec![(Tile::Launcher, at(0))];
+        for name in PINNED {
+            if let Some(app) = APPS.iter().position(|a| a.program == name) {
+                list.push((Tile::App(app), at(list.len())));
+            }
         }
-        if n > shown {
-            list.push((Tile::More, at(68 + 52 * 3)));
-        }
-        list.push((Tile::Notes, at(self.w - 60)));
+        list.push((Tile::Windows, at(list.len())));
+        list.push((Tile::Notes, rect(s.right() - 53, s.y + 7, 44, 44)));
         list
     }
 
+    /// The windows of an app, back to front.
+    fn windows_of(&self, app: usize) -> Vec<usize> {
+        (0..self.wins.len()).filter(|&i| self.wins[i].window.app == APPS[app].program).collect()
+    }
+
     fn launcher_rect(&self) -> Rect {
-        rect(16, self.h - DOCK - 8 - 508, 648, 508)
+        let h = 72 + APPS.len().div_ceil(COLUMNS) as i32 * 128 + 8;
+        rect((self.w - 648) / 2, self.shelf().y - 12 - h, 648, h)
     }
     fn launcher_search(&self) -> Rect {
         let r = self.launcher_rect();
-        rect(r.x + 16, r.y + 16, 616, 28)
+        rect(r.x + 16, r.y + 16, r.w - 32, 40)
     }
     fn launcher_tile(&self, i: usize) -> Rect {
         let r = self.launcher_rect();
-        let (col, row) = ((i % 4) as i32, (i / 4) as i32);
-        rect(r.x + 16 + col * 156, r.y + 60 + row * 156, 144, 144)
+        let (col, row) = ((i % COLUMNS) as i32, (i / COLUMNS) as i32);
+        rect(r.x + 14 + col * 124, r.y + 68 + row * 128, 124, 122)
     }
     fn found(&self) -> Vec<usize> {
         let want = self.launcher.as_ref().map_or(String::new(), |l| l.search.to_ascii_lowercase());
@@ -433,25 +455,25 @@ impl Desk {
     }
 
     fn crash_rect(&self) -> Rect {
-        rect((self.w - 480) / 2, 200, 480, 172)
+        rect((self.w - 460) / 2, (self.h - 176) * 2 / 5, 460, 176)
     }
     fn crash_button(&self, i: usize) -> Rect {
         let r = self.crash_rect();
-        let w = [88, 120][i];
-        rect(r.right() - 16 - [120 + 8 + 88, 120][i], r.bottom() - 44, w, 28)
+        rect(r.right() - 20 - [112 + 10 + 88, 112][i], r.bottom() - 48, [88, 112][i], 30)
     }
 
     fn note_rect(&self, i: usize) -> Rect {
-        rect(self.w - 376, 40 + i as i32 * 80, 360, 72)
+        rect(self.w - 372, 40 + i as i32 * 82, 360, 72)
     }
     fn history_rect(&self) -> Rect {
         let rows = self.history.len().clamp(1, 8) as i32;
-        let h = 42 + rows * 40 + 12;
-        rect(self.w - 376, self.h - DOCK - 8 - h, 360, h)
+        let h = 46 + rows * 42 + 10;
+        let s = self.shelf();
+        rect(s.right() - 360, s.y - 12 - h, 360, h)
     }
     /// Height of a row in the switcher, so that all of them fit.
     fn switcher_row(&self) -> i32 {
-        ((self.work().h - 32) / self.wins.len().max(1) as i32).min(44)
+        ((self.work().h - 32) / self.wins.len().max(1) as i32).min(48)
     }
     fn switcher_rect(&self) -> Rect {
         let h = 16 + self.wins.len() as i32 * self.switcher_row();
@@ -490,7 +512,7 @@ impl Desk {
             let Some(w) = w else { continue };
             w.send(event(event::FOCUS, code, 0, 0, 0));
             if let Some(i) = self.find(&w) {
-                self.damage.add(self.wins[i].rect);
+                self.damage_window(i);
                 if code == 1 {
                     log!("desktop: focus {}", self.wins[i].title);
                 }
@@ -505,27 +527,43 @@ impl Desk {
         self.refocus(|d| {
             let mut win = d.wins.remove(i);
             win.minimised = false;
-            d.damage.add(win.rect);
             d.wins.push(win);
             d.focus = Focus::Window;
         });
         // Its place in the pile changed even if the focus did not.
         if let Some(i) = self.find(&w) {
-            self.damage.add(self.wins[i].rect);
+            self.damage_window(i);
         }
     }
 
-    /// Give a window a new place, within reason, and tell it its size.
-    fn place(&mut self, i: usize, mut r: Rect) {
+    fn damage_window(&mut self, i: usize) {
+        self.damage.add(self.wins[i].rect.shaded());
+        self.stale(Some(i));
+    }
+
+    /// Something that floats: it has a shadow.
+    fn damage_panel(&mut self, r: Rect) {
+        self.damage.add(r.shaded());
+        self.redraw = true;
+    }
+
+    /// The nearest place to `r` that a window may have.
+    fn reach(&self, mut r: Rect) -> Rect {
         let work = self.work();
         r.w = r.w.clamp(MIN.0, self.w);
         r.h = r.h.clamp(MIN.1, work.h);
         r.x = r.x.clamp(KEEP - r.w, self.w - KEEP);
         r.y = r.y.clamp(work.y, work.bottom() - TITLE);
+        r
+    }
+
+    /// Give a window a new place, within reason, and tell it its size.
+    fn place(&mut self, i: usize, r: Rect) {
+        let r = self.reach(r);
         let old = self.wins[i].rect;
-        self.damage.add(old);
-        self.damage.add(r);
+        self.damage_window(i);
         self.wins[i].rect = r;
+        self.damage_window(i);
         if (old.w, old.h) != (r.w, r.h) {
             let b = self.wins[i].body();
             self.wins[i].window.send(event(event::SIZE, 0, 0, b.w, b.h));
@@ -535,6 +573,7 @@ impl Desk {
 
     /// Fill the work area, or part of it, or go back.
     fn snap(&mut self, i: usize, to: Option<Rect>) {
+        let from = self.wins[i].rect;
         let win = &mut self.wins[i];
         let r = match to {
             Some(r) => {
@@ -547,6 +586,7 @@ impl Desk {
             },
         };
         self.place(i, r);
+        self.stretch(i, from);
     }
 
     fn maximise(&mut self, i: usize) {
@@ -569,50 +609,18 @@ impl Desk {
 
     fn minimise(&mut self, i: usize) {
         log!("desktop: minimised {}", self.wins[i].title);
-        let (from, to) = (self.wins[i].rect, self.tile_of(i));
-        self.zoom(from, to, 90_000, None);
-        self.damage.add(self.wins[i].rect);
+        self.damage_window(i);
+        self.send_off(i, Some(self.tile_of(i)));
         self.damage.add(self.dock());
         self.refocus(|d| d.wins[i].minimised = true);
     }
 
-    /// The dock tile that stands for a window.
+    /// The tile that stands for a window.
     fn tile_of(&self, i: usize) -> Rect {
+        let app = &self.wins[i].window.app;
         let tiles = self.tiles();
-        let own = tiles.iter().find(|(t, _)| *t == Tile::Window(i));
-        own.or(tiles.iter().find(|(t, _)| *t == Tile::More)).or(tiles.first()).map_or(Rect::default(), |t| t.1)
-    }
-
-    /// Send an outline from one place to another. A new one replaces the last.
-    fn zoom(&mut self, from: Rect, to: Rect, time: u64, window: Option<Arc<Window>>) {
-        self.end_zoom();
-        self.zoom = Some(Zoom { from, to, since: time::micros(), time, window, now: from });
-    }
-
-    fn end_zoom(&mut self) {
-        let Some(z) = self.zoom.take() else { return };
-        self.damage_outline(z.now);
-        if let Some(i) = z.window.and_then(|w| self.find(&w)) {
-            self.damage.add(self.wins[i].rect);
-        }
-    }
-
-    fn move_zoom(&mut self) {
-        let Some(z) = &mut self.zoom else { return };
-        let before = z.now;
-        let gone = time::micros() - z.since;
-        if gone >= z.time {
-            return self.end_zoom();
-        }
-        // 1 - (1 - t)^2, of 256.
-        let left = 256 - (gone * 256 / z.time) as i32;
-        let t = 256 - left * left / 256;
-        let part = |a: i32, b: i32| a + (b - a) * t / 256;
-        let (a, b) = (z.from, z.to);
-        z.now = rect(part(a.x, b.x), part(a.y, b.y), part(a.w, b.w), part(a.h, b.h));
-        let now = z.now;
-        self.damage_outline(before);
-        self.damage_outline(now);
+        let own = tiles.iter().find(|(t, _)| matches!(t, Tile::App(a) if APPS[*a].program == app));
+        own.or(tiles.iter().find(|(t, _)| *t == Tile::Windows)).map_or(Rect::default(), |t| t.1)
     }
 
     fn follow_windows(&mut self) {
@@ -635,7 +643,7 @@ impl Desk {
                 rect: r,
                 restore: None,
                 minimised: false,
-                number: self.opened,
+                blank: Some(time::micros()),
             };
             let b = win.body();
             window.send(event(event::SIZE, 0, 0, b.w, b.h));
@@ -645,11 +653,8 @@ impl Desk {
                 if d.launcher.is_none() && !(d.focus == Focus::Bar && !d.intent.is_empty()) {
                     d.focus = Focus::Window;
                 }
-                d.damage.add(r);
                 d.damage.add(d.dock());
             });
-            let tile = self.tile_of(self.wins.len() - 1);
-            self.zoom(tile, r, 120_000, Some(window));
         }
         let mut i = 0;
         while i < self.wins.len() {
@@ -659,12 +664,16 @@ impl Desk {
                 if self.drag.as_ref().is_some_and(|d| Arc::ptr_eq(&d.window, &gone)) {
                     self.end_drag(false);
                 }
-                self.switcher = None;
+                if self.switcher.is_some() {
+                    self.damage_panel(self.switcher_rect());
+                    self.switcher = None;
+                }
                 self.hover = None;
-                self.damage.add(self.screen());
-                if !self.wins[i].minimised {
-                    let (from, to) = (self.wins[i].rect, self.tile_of(i));
-                    self.zoom(from, to, 90_000, None);
+                self.damage_window(i);
+                self.damage.add(self.dock());
+                self.damage.add(rect(0, 0, self.w, BAR));
+                if self.wins[i].there() {
+                    self.send_off(i, None);
                 }
                 self.refocus(|d| drop(d.wins.remove(i)));
                 continue;
@@ -676,14 +685,27 @@ impl Desk {
                     self.damage.add(rect(0, 0, self.w, BAR));
                     let r = self.wins[i].rect;
                     self.damage.add(rect(r.x, r.y, r.w, TITLE));
+                    self.stale(Some(i));
                 }
                 self.wins[i].scene = scene;
-                if !self.wins[i].minimised {
+                if self.wins[i].there() {
                     self.damage.add(self.wins[i].body());
+                    self.stale(Some(i));
                 }
+            }
+            let now = time::micros();
+            let ready = |w: &Win| w.blank.is_some_and(|t| !w.scene.items.is_empty() || now >= t + PATIENCE_US);
+            if ready(&self.wins[i]) {
+                self.wins[i].blank = None;
+                self.bring_in(i);
             }
             i += 1;
         }
+    }
+
+    /// When to look again at a window that has not drawn anything.
+    fn next_blank(&self) -> u64 {
+        self.wins.iter().filter_map(|w| w.blank).min().map_or(u64::MAX, |t| t + PATIENCE_US)
     }
 
     // --- programs -----------------------------------------------------------
@@ -780,7 +802,7 @@ impl Desk {
 
     fn damage_notes(&mut self) {
         for i in 0..3 {
-            self.damage.add(self.note_rect(i));
+            self.damage_panel(self.note_rect(i));
         }
     }
 
@@ -811,45 +833,24 @@ impl Desk {
             d.launcher = Some(Launcher {
                 search: String::new(),
                 selected: 0,
-                turn: Vec::new(),
-                of: None,
-                since: 0,
             });
             d.focus = Focus::Launcher;
         });
         log!("desktop: launcher open");
-        self.damage.add(self.screen());
+        let r = self.launcher_rect();
+        self.damage_panel(r);
+        self.unfold(Picture::Launcher, r);
     }
 
     fn close_launcher(&mut self) {
-        if self.launcher.take().is_some() {
+        if self.launcher.is_some() {
             self.hover = None;
-            self.damage.add(self.screen());
+            self.damage_panel(self.launcher_rect());
+            if self.motion.is_some() {
+                self.stop_motion();
+            }
+            self.launcher = None;
             self.refocus(|d| d.focus = Focus::Window);
-        }
-    }
-
-    fn turning(&self) -> bool {
-        self.zoom.is_some() || self.launcher.as_ref().is_some_and(|l| l.of.is_some() && l.turn.len() < TURN_FRAMES)
-    }
-
-    /// Bake one more frame of the selected model, or show the next one.
-    fn turn_model(&mut self, now: u64) {
-        let found = self.found();
-        let Some(l) = &mut self.launcher else { return };
-        let of = found.get(l.selected).copied();
-        if l.of != of {
-            l.of = of;
-            l.turn = Vec::new();
-            l.since = now;
-        }
-        let Some(app) = of else { return };
-        if l.turn.len() < TURN_FRAMES {
-            l.turn.push(sprite::bake(APPS[app].icon, 96, Some(l.turn.len())));
-            l.since = now;
-        } else {
-            let tile = self.launcher_tile(self.launcher.as_ref().map_or(0, |l| l.selected));
-            self.damage.add(tile);
         }
     }
 
@@ -879,7 +880,7 @@ impl Desk {
                 _ => {}
             }
             self.switcher = None;
-            self.damage.add(self.switcher_rect());
+            self.damage_panel(self.switcher_rect());
             if key == Key::Escape {
                 return;
             }
@@ -954,7 +955,7 @@ impl Desk {
             }
         });
         self.damage.add(self.dock());
-        self.damage.add(self.panel_rect());
+        self.damage_panel(self.panel_rect());
         self.damage.add(rect(0, self.h - DOCK - 40, self.w, 40));
     }
 
@@ -967,13 +968,13 @@ impl Desk {
         let selected = (at + if back { n - 1 } else { 1 }) % n;
         self.close_launcher();
         self.switcher = Some(Switcher { selected, stays });
-        self.damage.add(self.switcher_rect());
+        self.damage_panel(self.switcher_rect());
     }
 
     /// Go to the window selected in the switcher.
     fn choose_window(&mut self) {
+        self.damage_panel(self.switcher_rect());
         let Some(s) = self.switcher.take() else { return };
-        self.damage.add(self.screen());
         if let Some(i) = self.wins.len().checked_sub(1 + s.selected) {
             self.raise(i);
         }
@@ -1002,9 +1003,6 @@ impl Desk {
             Key::Right | Key::Tab => Focus::Dock((i + 1) % n),
             Key::Enter | Key::Char(' ') => {
                 let tile = self.tiles()[i.min(n - 1)].0;
-                if let Tile::Window(w) = tile {
-                    return self.raise(w);
-                }
                 self.refocus(|d| d.focus = Focus::Window);
                 return self.press_tile(tile);
             }
@@ -1030,8 +1028,8 @@ impl Desk {
             }
             Key::Left => l.selected = l.selected.saturating_sub(1),
             Key::Right | Key::Tab => l.selected = to(l.selected + 1),
-            Key::Up => l.selected = l.selected.checked_sub(4).unwrap_or(l.selected),
-            Key::Down if l.selected + 4 < n => l.selected += 4,
+            Key::Up => l.selected = l.selected.checked_sub(COLUMNS).unwrap_or(l.selected),
+            Key::Down if l.selected + COLUMNS < n => l.selected += COLUMNS,
             Key::Backspace => {
                 l.search.pop();
                 l.selected = 0;
@@ -1042,12 +1040,13 @@ impl Desk {
             }
             _ => return,
         }
-        self.damage.add(self.launcher_rect());
+        self.damage_panel(self.launcher_rect());
     }
 
     // --- moving and sizing --------------------------------------------------
 
     fn begin_drag(&mut self, i: usize, grab: Grab, start: Option<(i32, i32)>) {
+        self.stop_motion();
         let win = &self.wins[i];
         self.drag = Some(Drag {
             window: win.window.clone(),
@@ -1056,47 +1055,76 @@ impl Desk {
             start,
             now: win.rect,
             moved: start.is_none(),
+            hint: None,
+            frames: (0, 0, time::micros(), 0),
         });
+        if grab == Grab::Move {
+            self.draw_apart(Picture::Window(self.wins[i].window.clone()));
+        }
         if start.is_none() {
-            self.damage_outline(self.wins[i].rect);
+            self.damage_window(i);
         }
     }
 
-    fn damage_outline(&mut self, r: Rect) {
-        // Four thin strips. Added separately they would merge into the whole
-        // rectangle, which is what happens anyway when they are short.
-        for s in edges(r) {
-            self.damage.add(s);
-        }
-    }
-
-    fn drag_to(&mut self, now: Rect) {
-        let Some(d) = &mut self.drag else { return };
-        if d.now == now && d.moved {
+    fn drag_to(&mut self, to: Rect) {
+        let to = self.reach(to);
+        let (x, y) = (self.pointer.x, self.pointer.y);
+        let Some(d) = &self.drag else { return };
+        let hint = if d.grab != Grab::Move || d.start.is_none() {
+            None
+        } else if y <= BAR {
+            Some(self.work())
+        } else if x <= 0 || x >= self.w - 1 {
+            Some(self.half(x > 0))
+        } else {
+            None
+        };
+        let Some(i) = self.find(&d.window) else { return };
+        if d.now == to && d.moved && d.hint == hint {
             return;
         }
-        let old = core::mem::replace(&mut d.now, now);
-        if core::mem::replace(&mut d.moved, true) {
-            self.damage_outline(old);
+        self.damage.add(self.wins[i].rect.shaded());
+        self.wins[i].rect = to;
+        self.damage.add(to.shaded());
+        let Some(d) = &mut self.drag else { return };
+        d.moved = true;
+        d.now = to;
+        let (old, live) = (core::mem::replace(&mut d.hint, hint), d.grab != Grab::Move);
+        for h in [old, hint].into_iter().flatten().filter(|_| old != hint) {
+            self.damage.add(h);
         }
-        self.damage_outline(now);
+        if live {
+            // The program follows as fast as it can.
+            let b = self.wins[i].body();
+            self.wins[i].window.send(event(event::SIZE, 0, 0, b.w, b.h));
+        }
     }
 
     fn end_drag(&mut self, accept: bool) {
         let Some(d) = self.drag.take() else { return };
+        if let Some(h) = d.hint {
+            self.damage.add(h);
+        }
+        let Some(i) = self.find(&d.window) else { return };
+        self.damage_window(i);
         if !d.moved {
             return;
         }
-        self.damage_outline(d.now);
-        let Some(i) = self.find(&d.window).filter(|_| accept) else { return };
-        let (x, y) = (self.pointer.x, self.pointer.y);
-        if d.grab == Grab::Move && d.start.is_some() {
-            if y <= BAR {
-                return self.snap(i, Some(self.work()));
-            }
-            if x <= 0 || x >= self.w - 1 {
-                return self.snap(i, Some(self.half(x > 0)));
-            }
+        let (n, slowest, since, sum) = d.frames;
+        if n > 1 {
+            log!("desktop: dragged for {} ms, {} frames of {} us, slowest {}", (time::micros() - since) / 1000, n, sum / n, slowest);
+        }
+        // `place` and `snap` start from where it was.
+        self.wins[i].rect = d.from;
+        if !accept {
+            let b = self.wins[i].body();
+            self.wins[i].window.send(event(event::SIZE, 0, 0, b.w, b.h));
+            return self.damage_window(i);
+        }
+        if let Some(to) = d.hint {
+            self.snap(i, Some(to));
+            // It is where it was let go, not where it was picked up.
+            return self.stretch(i, d.now);
         }
         self.wins[i].restore = None;
         self.place(i, d.now);
@@ -1199,7 +1227,7 @@ impl Desk {
         if over {
             return None;
         }
-        self.wins.iter().rposition(|w| !w.minimised && w.rect.has(x, y))
+        self.wins.iter().rposition(|w| w.there() && w.rect.has(x, y))
     }
 
     /// Which edges of a window the pointer could grab.
@@ -1235,7 +1263,10 @@ impl Desk {
 
     fn damage_hover(&mut self, h: Option<Hover>) {
         let r = match h {
-            Some(Hover::Control(i, c)) if i < self.wins.len() => self.wins[i].control(c),
+            Some(Hover::Control(i, _)) if i < self.wins.len() => {
+                let w = &self.wins[i];
+                w.control(0).or(&w.control(2))
+            }
             Some(Hover::Tile(_)) => rect(0, self.h - DOCK - 40, self.w, DOCK + 40),
             Some(Hover::App(i)) => self.launcher_tile(i),
             Some(Hover::Button(_)) => self.crash_rect(),
@@ -1260,7 +1291,7 @@ impl Desk {
                 return self.choose_window();
             }
             self.switcher = None;
-            return self.damage.add(r);
+            return self.damage_panel(r);
         }
         // From here on in the order things are painted, the topmost first: a
         // press must never reach what is hidden.
@@ -1307,9 +1338,9 @@ impl Desk {
         let Some(i) = self.find(&hit) else { return };
         if let Some(c) = (0..3).find(|&c| self.wins[i].control(c).has(x, y)) {
             match c {
-                0 => self.minimise(i),
-                1 => self.maximise(i),
-                _ => self.ask_close(i),
+                0 => self.ask_close(i),
+                1 => self.minimise(i),
+                _ => self.maximise(i),
             }
             return;
         }
@@ -1331,19 +1362,33 @@ impl Desk {
     fn press_tile(&mut self, tile: Tile) {
         match tile {
             Tile::Launcher => self.open_launcher(),
-            Tile::Window(i) if self.focused() == Some(i) => self.minimise(i),
-            Tile::Window(i) => self.raise(i),
-            Tile::More => {
+            Tile::App(app) => {
                 self.close_launcher();
-                self.switcher = Some(Switcher { selected: 0, stays: true });
-                self.damage.add(self.switcher_rect());
+                let own = self.windows_of(app);
+                match (own.first(), own.last()) {
+                    // Its only window is in front already.
+                    (Some(_), Some(&i)) if own.len() == 1 && self.top() == Some(i) => self.minimise(i),
+                    // Through all of them in turn, the one longest unseen first.
+                    (Some(&first), Some(&i)) if self.top() == Some(i) => self.raise(first),
+                    (_, Some(&i)) => self.raise(i),
+                    // Not twice while the first is still on its way.
+                    _ if self.running.iter().any(|(a, ..)| *a == app) => {}
+                    _ => self.start(app, Vec::new(), MAX_APPS),
+                }
+            }
+            Tile::Windows => {
+                self.close_launcher();
+                if !self.wins.is_empty() {
+                    self.switcher = Some(Switcher { selected: 0, stays: true });
+                    self.damage_panel(self.switcher_rect());
+                }
             }
             Tile::Notes => self.toggle_history(),
         }
     }
 
     fn toggle_history(&mut self) {
-        self.damage.add(self.history_rect());
+        self.damage_panel(self.history_rect());
         self.show_history = !self.show_history;
         self.unread = 0;
         self.damage.add(self.dock());
@@ -1381,27 +1426,17 @@ impl Desk {
     fn every_second(&mut self) {
         #[cfg(feature = "soak")]
         if time::micros() / 1_000_000 % 2 == 0 {
-            let (heap, mapped) = mem::heap::stats();
+            let (heap, mapped) = crate::mem::heap::stats();
             log!(
                 "soak: free {} heap {} mapped {} processes {} windows {} files {}",
-                mem::free_or_pooled(), heap, mapped, process::list().len() - 1, self.wins.len(), files::count(),
+                crate::mem::free_or_pooled(), heap, mapped, process::list().len() - 1, self.wins.len(), files::count(),
             );
         }
         let now = time::wall() / 60;
-        let (idle, all) = sched::load();
-        let (was_idle, was_all) = core::mem::replace(&mut self.load, (idle, all));
-        let ticks = (all - was_all).max(1);
-        let cpu = 100 - (idle - was_idle) * 100 / ticks;
-        let (free, total) = mem::frame::stats();
-        let texts = [
-            format!("{:02}:{:02}", now / 60 % 24, now % 60),
-            format!("CPU {cpu}%"),
-            format!("Mem {} MB", (total - free) / 256),
-        ];
-        let [clock, cpu, memory] = texts;
-        if (&clock, &cpu, &memory) != (&self.clock, &self.cpu, &self.memory) {
-            (self.clock, self.cpu, self.memory) = (clock, cpu, memory);
-            self.damage.add(rect(self.w - 300, 0, 300, BAR));
+        let clock = format!("{:02}:{:02}", now / 60 % 24, now % 60);
+        if clock != self.clock {
+            self.clock = clock;
+            self.damage.add(rect(self.w - 100, 0, 100, BAR));
         }
     }
 
@@ -1418,25 +1453,32 @@ impl Desk {
 
     fn paint(&self, p: &Painter) {
         // Start from the front window that hides everything behind it.
-        // Not while its outline is still on the way.
-        let opening = self.zoom.as_ref().and_then(|z| z.window.as_ref());
-        let there = |w: &Win| !w.minimised && !opening.is_some_and(|o| Arc::ptr_eq(o, &w.window));
-        let shown = |w: &&Win| there(w) && !w.rect.and(&p.clip).is_empty();
-        let first = self.wins.iter().rposition(|w| there(w) && w.rect.covers(&p.clip));
+        let hides = |w: &Win| {
+            let r = w.rect;
+            w.there() && self.is_still(w) && rect(r.x, r.y + ROUND, r.w, r.h - 2 * ROUND).covers(&p.clip)
+        };
+        let first = self.wins.iter().rposition(hides);
         if first.is_none() {
             p.ground();
         }
-        let top = self.top().map(|i| &self.wins[i].window);
-        for w in self.wins[first.unwrap_or(0)..].iter().filter(shown) {
-            let front = top.is_some_and(|t| Arc::ptr_eq(t, &w.window));
-            self.paint_window(p, w, front && self.focused().is_some());
+        let top = self.top();
+        for (i, w) in self.wins.iter().enumerate().skip(first.unwrap_or(0)).filter(|(_, w)| w.there()) {
+            let focused = top == Some(i) && self.focused().is_some();
+            if !self.paint_moving(p, w, focused) && !w.rect.shaded().and(&p.clip).is_empty() {
+                self.paint_window(p, w, w.rect, focused);
+            }
         }
+        self.paint_leaving(p);
         self.paint_status(p);
         self.paint_dock(p);
         self.paint_bar(p);
-        self.paint_plan(p);
+        if self.has_plan() && !self.paint_unfolding(p, false) {
+            self.paint_plan(p);
+        }
         if let Some(l) = &self.launcher {
-            self.paint_launcher(p, l);
+            if !self.paint_unfolding(p, true) {
+                self.paint_launcher(p, l);
+            }
         }
         if self.show_history {
             self.paint_history(p);
@@ -1447,28 +1489,25 @@ impl Desk {
         if let Some(s) = &self.switcher {
             self.paint_switcher(p, s);
         }
-        if let Some(z) = &self.zoom {
-            p.frame(z.now, 2, FOG);
-        }
-        if let Some(d) = self.drag.as_ref().filter(|d| d.moved) {
-            p.frame(d.now, 2, SIGNAL);
-        }
         if let Some(c) = &self.crash {
-            p.dim(self.work());
+            p.dim(self.screen());
             self.paint_crash(p, c);
         }
     }
 
+    /// Something that floats above the windows.
     fn panel(&self, p: &Painter, r: Rect) {
-        p.fill(r, COAL);
-        p.frame(r, 1, FOG);
-        p.fill(rect(r.x, r.y, r.w, 2), SIGNAL);
+        if p.apart {
+            p.fill(r, COAL); // its corners and shadow come when it is put in place
+        } else {
+            p.shadow(r, PANEL, 150);
+            p.round(r, PANEL, COAL);
+        }
+        p.ring(r, PANEL, 1, SIGNAL, 34);
     }
 
     fn icon(&self, p: &Painter, icon: Icon, size: i32, x: i32, y: i32) {
-        if !rect(x, y, size, size).and(&p.clip).is_empty() {
-            p.sprite(&sprite::get(icon, size as usize), x, y);
-        }
+        p.sprite(&sprite::get(icon, size as usize), x, y);
     }
 
     fn mark(&self, p: &Painter, mark: Mark, cx: i32, cy: i32, c: u8) {
@@ -1476,53 +1515,66 @@ impl Desk {
         p.mask(&m, cx - m.w as i32 / 2, cy - m.h as i32 / 2, c);
     }
 
-    fn paint_window(&self, p: &Painter, w: &Win, focused: bool) {
-        let r = w.rect;
-        p.fill(r, COAL);
-        if focused {
-            p.fill(rect(r.x, r.y, r.w, TITLE), SLATE);
-        }
-        let rule = if focused { STEEL } else { SLATE };
-        p.fill(rect(r.x, r.y + TITLE - 1, r.w, 1), rule);
-        let title = rect(r.x + 12, r.y, r.w - 24 - 3 * TITLE, TITLE);
-        p.label(BODY, w.title.as_bytes(), title, LEFT, if focused { SIGNAL } else { FOG });
+    /// Draw a window at `r`, which is usually its own place.
+    fn paint_window(&self, p: &Painter, w: &Win, r: Rect, focused: bool) {
+        let corners: Option<Corners> = (!p.apart).then(|| {
+            p.shadow(r, ROUND, if focused { 170 } else { 100 });
+            p.under_corners(r)
+        });
+        let title = rect(r.x, r.y, r.w, TITLE);
+        p.fill(title, if focused { SLATE } else { COAL });
+        p.fill(rect(r.x, r.y + TITLE, r.w, r.h - TITLE), COAL);
+        p.fill(rect(r.x, r.y + TITLE - 1, r.w, 1), VOID);
         let here = self.wins.iter().position(|x| Arc::ptr_eq(&x.window, &w.window));
+        // Pointing at any of the three says what each of them does.
+        let on = match (&self.hover, here) {
+            (Some(Hover::Control(a, c)), Some(b)) if *a == b => Some(*c),
+            _ => None,
+        };
         let maximised = w.rect == self.work();
-        for (i, m) in [Mark::Minimise, if maximised { Mark::Restore } else { Mark::Maximise }, Mark::Close]
-            .into_iter()
-            .enumerate()
-        {
+        let marks = [Mark::Close, Mark::Minimise, if maximised { Mark::Restore } else { Mark::Maximise }];
+        for (i, m) in marks.into_iter().enumerate() {
             let cell = w.control(i as i32);
-            let hover = matches!((&self.hover, here), (Some(Hover::Control(a, c)), Some(b)) if *a == b && *c == i as i32);
-            let mut c = if focused { ICE } else { FOG };
-            if hover {
-                p.fill(cell, if i == 2 { ICE } else { IRON });
-                c = if i == 2 { VOID } else { ICE };
+            let (cx, cy) = (cell.x - w.rect.x + r.x + 10, cell.y - w.rect.y + r.y + TITLE / 2);
+            let c = match (on, focused) {
+                (Some(o), _) if o == i as i32 => SIGNAL,
+                (Some(_), _) => FOG,
+                (None, true) => [ICE, FOG, FOG][i],
+                (None, false) => STEEL,
+            };
+            p.round(rect(cx - 6, cy - 6, 12, 12), 6, c);
+            if on.is_some() {
+                self.mark(p, m, cx, cy, VOID);
             }
-            self.mark(p, m, cell.x + TITLE / 2, cell.y + TITLE / 2, c);
         }
-        self.paint_scene(p, &w.scene, w.body());
-        p.frame(r, 1, if focused { FOG } else { STEEL });
-        if focused {
-            p.fill(rect(r.x, r.y, r.w, 2), SIGNAL);
+        // In the middle, or as far to the right as the controls push it.
+        let left = 78;
+        let wide = width(STRONG, w.title.as_bytes()).min(r.w - left - 12);
+        let at = ((r.w - wide) / 2).max(left);
+        p.label(STRONG, w.title.as_bytes(), rect(r.x + at, r.y, r.w - at - 12, TITLE), LEFT, if focused { ICE } else { FOG });
+        self.paint_scene(p, &w.scene, rect(r.x + 1, r.y + TITLE, r.w - 2, r.h - TITLE - 1));
+        if let Some(under) = corners {
+            p.cut_corners(r, ROUND, &under);
         }
+        p.ring(r, ROUND, 1, SIGNAL, if focused { 44 } else { 26 });
     }
 
     fn paint_scene(&self, p: &Painter, s: &Scene, body: Rect) {
-        let p = Painter { w: p.w, clip: p.clip.and(&body), fonts: p.fonts };
+        let p = p.within(&body);
         if p.clip.is_empty() {
             return;
         }
         for i in &s.items {
             let r = rect(body.x + i.x as i32, body.y + i.y as i32, i.w as i32, i.h as i32);
             match i.kind {
-                kind::FILL => p.fill(r, i.colour),
-                kind::FRAME => p.frame(r, i.style as i32, i.colour),
+                kind::FILL if i.style == 0 => p.fill(r, i.colour),
+                kind::FILL => p.round(r, i.style as i32, i.colour),
+                kind::FRAME => p.ring(r, i.flags as i32, i.style as i32, i.colour, 256),
                 kind::TEXT => {
                     let text = &s.text[i.start as usize..(i.start + i.len) as usize];
                     p.label(i.style, text, r, i.flags, i.colour);
                 }
-                kind::MODEL => {
+                kind::ICON => {
                     if let Some(icon) = Icon::from_index(i.style) {
                         self.icon(&p, icon, r.w, r.x, r.y);
                     }
@@ -1537,147 +1589,143 @@ impl Desk {
         if r.and(&p.clip).is_empty() {
             return;
         }
-        p.fill(r, VOID);
-        p.fill(rect(0, BAR - 1, self.w, 1), STEEL);
-        self.icon(p, Icon::Emblem, 24, 13, 2);
-        let line = |x, w| rect(x, 0, w, BAR - 1);
-        p.label(BODY, b"VOS", line(46, 0), LEFT, SIGNAL);
-        if let Some(i) = self.top() {
-            let title = &self.wins[i].title;
-            let app = title.split(" - ").next().unwrap_or("").trim_start_matches('*');
-            p.label(BODY, app.as_bytes(), line(92, 400), LEFT, ICE);
-        }
+        p.glass(r, 0, VOID, 150);
+        let line = |x, w| rect(x, 0, w, BAR);
+        p.emblem(16, BAR / 2, SIGNAL);
+        let app = match self.top() {
+            Some(i) => self.wins[i].title.split(" - ").next().unwrap_or("").trim_start_matches('*'),
+            None => "VOS",
+        };
+        p.label(STRONG, app.as_bytes(), line(54, 400), LEFT, SIGNAL);
+        p.label(BODY, self.clock.as_bytes(), line(self.w - 80, 64), RIGHT, SIGNAL);
         let ai = self.ai_status();
-        p.label(BODY, ai.as_bytes(), line(self.w - 520, 200), RIGHT, FOG);
+        let right = self.w - 80;
+        p.label(BODY, ai.as_bytes(), line(right - 260, 260), RIGHT, FOG);
         if bridge::present() {
             // What is asked may leave this machine.
-            p.fill(rect(self.w - 320 - width(BODY, ai.len()) - 16, 10, 8, 8), SIGNAL);
+            let x = right - width(BODY, ai.as_bytes()).min(260) - 16;
+            p.fill(rect(x, 10, 8, 8), SIGNAL);
         }
-        p.label(BODY, self.cpu.as_bytes(), line(self.w - 288, 0), LEFT, FOG);
-        p.label(BODY, self.memory.as_bytes(), line(self.w - 208, 0), LEFT, FOG);
-        p.label(BODY, self.clock.as_bytes(), line(self.w - 116, 100), RIGHT, SIGNAL);
     }
 
     fn paint_dock(&self, p: &Painter) {
+        let s = self.shelf();
+        if !s.shaded().and(&p.clip).is_empty() {
+            p.shadow(s, SHELF, 110);
+            p.glass(s, SHELF, SLATE, 214);
+            p.ring(s, SHELF, 1, SIGNAL, 36);
+        }
         for (i, (tile, r)) in self.tiles().into_iter().enumerate() {
             let hover = self.hover == Some(Hover::Tile(i));
             let ringed = self.focus == Focus::Dock(i);
             let (icon, name) = match tile {
-                Tile::Launcher => (Some(Icon::Emblem), "Apps"),
-                Tile::Window(w) => (Some(self.wins[w].icon), self.wins[w].title.as_str()),
-                Tile::More => (None, "Other windows"),
-                Tile::Notes => (Some(Icon::Signal), "Notifications"),
+                Tile::Launcher => (Icon::Apps, "Apps"),
+                Tile::App(a) => (APPS[a].icon, APPS[a].title),
+                Tile::Windows => (Icon::Windows, "Open windows"),
+                Tile::Notes => (Icon::Bell, "Notifications"),
             };
-            if hover || ringed {
-                let w = (width(LABEL, name.len()) + 16).min(self.w - 8);
+            // Not beside what it has opened.
+            let shown = tile == Tile::Notes && self.show_history || tile == Tile::Launcher && self.launcher.is_some();
+            if (hover || ringed) && !shown {
+                let w = width(BODY, name.as_bytes()) + 24;
                 let x = (r.x + 22 - w / 2).clamp(4, self.w - w - 4);
-                let tip = rect(x, r.y - 32, w, 24);
-                p.fill(tip, VOID);
-                p.frame(tip, 1, STEEL);
-                p.label(LABEL, name.as_bytes(), tip, CENTRE, ICE);
+                let tip = rect(x, s.y - 36, w, 28);
+                p.shadow(tip, 8, 90);
+                p.round(tip, 8, IRON);
+                p.label(BODY, name.as_bytes(), tip, CENTRE, SIGNAL);
             }
-            if r.inset(-4).and(&p.clip).is_empty() {
+            if r.inset(-6).and(&p.clip).is_empty() {
                 continue;
             }
-            let focused = matches!(tile, Tile::Window(w) if self.focused() == Some(w));
-            p.fill(r, if focused { IRON } else if hover { SLATE } else { COAL });
-            p.frame(r, 1, if focused { FOG } else { STEEL });
-            match icon {
-                Some(icon) => self.icon(p, icon, 36, r.x + 4, r.y + 4),
-                None => p.label(BODY, format!("+{}", self.wins.len() - 3).as_bytes(), r, CENTRE, ICE),
-            }
-            if matches!(tile, Tile::Window(_)) {
-                p.fill(rect(r.x + 14, r.bottom() - 3, 16, 2), if focused { SIGNAL } else { FOG });
+            self.icon(p, icon, 44, r.x, r.y - if hover { 2 } else { 0 });
+            let open = match tile {
+                Tile::App(a) => !self.windows_of(a).is_empty(),
+                Tile::Windows => !self.wins.is_empty(),
+                _ => false,
+            };
+            if open {
+                p.round(rect(r.x + 20, r.bottom() + 1, 4, 4), 2, ICE);
             }
             if tile == Tile::Notes && self.unread > 0 {
-                let badge = rect(r.right() - 13, r.y - 4, 17, 17);
-                p.fill(badge, SIGNAL);
+                let badge = rect(r.right() - 14, r.y - 3, 18, 18);
+                p.round(badge, 9, SIGNAL);
                 p.label(LABEL, format!("{}", self.unread.min(9)).as_bytes(), badge, CENTRE, VOID);
             }
             if ringed {
-                p.frame(r.inset(-4), 2, SIGNAL);
+                p.ring(r.inset(-3), 13, 2, SIGNAL, 256);
             }
         }
     }
 
     fn paint_launcher(&self, p: &Painter, l: &Launcher) {
         let r = self.launcher_rect();
-        if r.and(&p.clip).is_empty() {
+        if r.shaded().and(&p.clip).is_empty() {
             return;
         }
         self.panel(p, r);
         let s = self.launcher_search();
-        p.fill(s, VOID);
-        p.frame(s, 2, SIGNAL);
-        let line = rect(s.x + 10, s.y, s.w - 20, s.h);
+        p.round(s, 9, VOID);
+        let line = rect(s.x + 14, s.y, s.w - 28, s.h);
         if l.search.is_empty() {
-            p.label(BODY, b"Search apps", line, LEFT, FOG);
+            p.label(INPUT, b"Search apps", line, LEFT, FOG);
         } else {
-            p.label(BODY, l.search.as_bytes(), line, LEFT, ICE);
+            p.label(INPUT, l.search.as_bytes(), line, LEFT, ICE);
         }
         if self.caret {
-            p.fill(rect(line.x + width(BODY, l.search.len()), s.y + 7, 2, 14), SIGNAL);
+            p.fill(rect(line.x - 2 + width(INPUT, l.search.as_bytes()).min(line.w), s.y + 11, 2, 18), SIGNAL);
         }
         let found = self.found();
         if found.is_empty() {
-            p.label(BODY, b"No app matches", rect(r.x, r.y + 200, r.w, 28), CENTRE, ICE);
+            p.label(BODY, b"No app matches", rect(r.x, r.y + 100, r.w, 28), CENTRE, FOG);
         }
         for (i, &app) in found.iter().enumerate() {
             let a = &APPS[app];
             let t = self.launcher_tile(i);
-            let selected = i == l.selected;
-            if selected {
-                p.fill(t, IRON);
-                p.frame(t, 1, SIGNAL);
+            if i == l.selected {
+                p.round(t.inset(3), 12, IRON);
             } else if self.hover == Some(Hover::App(i)) {
-                p.fill(t, SLATE);
+                p.round(t.inset(3), 12, SLATE);
             }
-            let (x, y) = (t.x + 24, t.y + 10);
-            let frame = (time::micros().saturating_sub(l.since) / TURN_US) as usize % TURN_FRAMES;
-            match l.turn.get(frame).filter(|_| selected && l.turn.len() == TURN_FRAMES) {
-                Some(s) => p.sprite(s, x, y),
-                None => self.icon(p, a.icon, 96, x, y),
-            }
-            p.label(BODY, a.title.as_bytes(), rect(t.x + 4, t.y + 112, t.w - 8, 24), CENTRE, ICE);
+            self.icon(p, a.icon, 64, t.x + 30, t.y + 16);
+            p.label(BODY, a.title.as_bytes(), rect(t.x + 4, t.y + 86, t.w - 8, 24), CENTRE, ICE);
         }
     }
 
     fn paint_note(&self, p: &Painter, n: &Note, r: Rect) {
-        if r.and(&p.clip).is_empty() {
+        if r.shaded().and(&p.clip).is_empty() {
             return;
         }
-        p.fill(r, COAL);
-        p.frame(r, 1, FOG);
-        self.icon(p, n.icon, 36, r.x + 16, r.y + 18);
-        let w = r.w - 80;
-        p.label(BODY, n.title.as_bytes(), rect(r.x + 68, r.y + 12, w, 24), LEFT, SIGNAL);
-        p.label(BODY, n.line.as_bytes(), rect(r.x + 68, r.y + 36, w, 24), LEFT, ICE);
+        self.panel(p, r);
+        self.icon(p, n.icon, 44, r.x + 14, r.y + 14);
+        let w = r.w - 86;
+        p.label(STRONG, n.title.as_bytes(), rect(r.x + 70, r.y + 14, w, 22), LEFT, SIGNAL);
+        p.label(BODY, n.line.as_bytes(), rect(r.x + 70, r.y + 35, w, 22), LEFT, ICE);
     }
 
     fn paint_history(&self, p: &Painter) {
         let r = self.history_rect();
-        if r.and(&p.clip).is_empty() {
+        if r.shaded().and(&p.clip).is_empty() {
             return;
         }
         self.panel(p, r);
-        p.label(INPUT, b"Notifications", rect(r.x + 16, r.y, 200, 42), LEFT, SIGNAL);
-        p.fill(rect(r.x + 16, r.y + 41, r.w - 32, 1), STEEL);
+        p.label(STRONG, b"Notifications", rect(r.x + 18, r.y + 2, 200, 42), LEFT, SIGNAL);
         if self.history.is_empty() {
-            p.label(BODY, b"Nothing yet", rect(r.x + 16, r.y + 46, 300, 36), LEFT, FOG);
+            p.label(BODY, b"Nothing yet", rect(r.x + 18, r.y + 46, 300, 36), LEFT, FOG);
         }
         for (i, (when, title, line)) in self.history.iter().take(8).enumerate() {
-            let y = r.y + 46 + i as i32 * 40;
+            let y = r.y + 46 + i as i32 * 42;
+            p.fill(rect(r.x + 18, y - 3, r.w - 36, 1), IRON);
             let m = when / 60;
             let when = format!("{:02}:{:02}", m / 60 % 24, m % 60);
-            p.label(BODY, title.as_bytes(), rect(r.x + 16, y, r.w - 90, 20), LEFT, ICE);
-            p.label(LABEL, when.as_bytes(), rect(r.right() - 76, y, 60, 20), RIGHT, FOG);
-            p.label(LABEL, line.as_bytes(), rect(r.x + 16, y + 18, r.w - 32, 18), LEFT, FOG);
+            p.label(BODY, title.as_bytes(), rect(r.x + 18, y, r.w - 94, 20), LEFT, ICE);
+            p.label(LABEL, when.as_bytes(), rect(r.right() - 78, y, 60, 20), RIGHT, FOG);
+            p.label(LABEL, line.as_bytes(), rect(r.x + 18, y + 18, r.w - 36, 18), LEFT, FOG);
         }
     }
 
     fn paint_switcher(&self, p: &Painter, s: &Switcher) {
         let r = self.switcher_rect();
-        if r.and(&p.clip).is_empty() {
+        if r.shaded().and(&p.clip).is_empty() {
             return;
         }
         self.panel(p, r);
@@ -1685,52 +1733,44 @@ impl Desk {
             let h = self.switcher_row();
             let row = rect(r.x + 8, r.y + 8 + i as i32 * h, r.w - 16, h);
             if i == s.selected {
-                p.fill(row, IRON);
-                p.frame(row, 1, SIGNAL);
+                p.round(row, 9, STEEL);
             }
-            if h >= 40 {
-                self.icon(p, w.icon, 36, row.x + 8, row.y + (h - 36) / 2);
+            if h >= 36 {
+                self.icon(p, w.icon, 32, row.x + 10, row.y + (h - 32) / 2);
             }
-            p.label(BODY, w.title.as_bytes(), rect(row.x + 56, row.y, row.w - 64, h), LEFT, ICE);
+            let c = if i == s.selected { SIGNAL } else { ICE };
+            p.label(BODY, w.title.as_bytes(), rect(row.x + 56, row.y, row.w - 68, h), LEFT, c);
         }
     }
 
+    /// The one that Enter means is light.
     fn button(&self, p: &Painter, r: Rect, text: &str, focused: bool, hover: bool) {
-        p.fill(r, if hover { IRON } else { COAL });
-        p.frame(r, 1, FOG);
-        p.label(BODY, text.as_bytes(), r, CENTRE, ICE);
-        if focused {
-            p.frame(r.inset(-4), 2, SIGNAL);
-        }
+        let (body, c) = match (focused, hover) {
+            (true, true) => (SIGNAL, VOID),
+            (true, false) => (ICE, VOID),
+            (false, true) => (STEEL, SIGNAL),
+            (false, false) => (IRON, ICE),
+        };
+        p.round(r, 7, body);
+        p.label(if focused { STRONG } else { BODY }, text.as_bytes(), r, CENTRE, c);
     }
 
     fn paint_crash(&self, p: &Painter, c: &Crash) {
         let r = self.crash_rect();
-        if r.and(&p.clip).is_empty() {
+        if r.shaded().and(&p.clip).is_empty() {
             return;
         }
-        p.fill(r, COAL);
-        p.frame(r, 2, SIGNAL);
-        self.icon(p, Icon::Gargoyle, 64, r.x + 16, r.y + 16);
-        let title = format!("{} stopped working.", APPS[c.app].title);
-        let line = |y, h| rect(r.x + 96, r.y + y, r.w - 112, h);
-        p.label(INPUT, title.as_bytes(), line(16, 24), LEFT, SIGNAL);
-        p.label(BODY, b"Your other windows are fine.", line(46, 20), LEFT, ICE);
+        self.panel(p, r);
+        self.icon(p, Icon::Warning, 64, r.x + 20, r.y + 20);
+        let title = format!("{} stopped working", APPS[c.app].title);
+        let line = |y, h| rect(r.x + 100, r.y + y, r.w - 120, h);
+        p.label(INPUT, title.as_bytes(), line(20, 24), LEFT, SIGNAL);
+        p.label(BODY, b"Your other windows are fine.", line(48, 20), LEFT, ICE);
         p.label(LABEL, c.why.as_bytes(), line(72, 18), LEFT, FOG);
         for (i, text) in ["Close", "Open again"].into_iter().enumerate() {
             self.button(p, self.crash_button(i), text, c.button == i, self.hover == Some(Hover::Button(i)));
         }
     }
-}
-
-/// The four strips an outline is made of.
-fn edges(r: Rect) -> [Rect; 4] {
-    [
-        rect(r.x, r.y, r.w, 2),
-        rect(r.x, r.bottom() - 2, r.w, 2),
-        rect(r.x, r.y + 2, 2, r.h - 4),
-        rect(r.right() - 2, r.y + 2, 2, r.h - 4),
-    ]
 }
 
 /// Move or size `r` by a distance, never below the smallest size.

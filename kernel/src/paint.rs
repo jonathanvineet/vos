@@ -1,11 +1,12 @@
-//! Drawing for the desktop. Everything goes to the back buffer and is clipped
-//! to one rectangle, so only what changed has to be drawn again.
+//! Drawing for the desktop. Everything is clipped to one rectangle, so only what
+//! changed has to be drawn again.
 
-use crate::canvas::{self, View, MAX_W};
-use crate::font::Face;
+use crate::canvas::{self, blend, View, MAX_W};
+use crate::font;
 use crate::limine::Framebuffer;
+use crate::marks;
 use crate::raster::Mask;
-use crate::sprite::Sprite;
+use crate::sprite::{self, Sprite};
 use crate::theme::{self, Rgb};
 use alloc::vec::Vec;
 use vos_abi::ui;
@@ -49,23 +50,26 @@ impl Rect {
     pub fn inset(&self, n: i32) -> Rect {
         rect(self.x + n, self.y + n, self.w - 2 * n, self.h - 2 * n)
     }
-}
-
-/// The five text styles, in the order of `ui::METRICS`.
-pub struct Type {
-    pub faces: [Face; 5],
-}
-
-impl Type {
-    pub fn bake() -> Type {
-        let pen = [1.15, 1.2, 1.3, 1.7, 2.2];
-        let faces = core::array::from_fn(|i| Face::bake_text(ui::METRICS[i].0 as usize, pen[i]));
-        Type { faces }
+    /// With the room its shadow takes.
+    pub fn shaded(&self) -> Rect {
+        if self.is_empty() {
+            return *self;
+        }
+        rect(self.x - SOFT, self.y - SOFT + DROP, self.w + 2 * SOFT, self.h + 2 * SOFT).or(self)
     }
 }
 
-pub fn width(style: u8, chars: usize) -> i32 {
-    ui::METRICS[style as usize].1 * chars as i32
+/// How far a shadow reaches past what casts it, and how much lower it lies.
+const SOFT: i32 = 26;
+const DROP: i32 = 8;
+
+pub fn width(style: u8, text: &[u8]) -> i32 {
+    ui::measure(style, text)
+}
+
+/// Height of a style's capitals.
+pub fn cap(style: u8) -> i32 {
+    ui::METRICS[style as usize].0
 }
 
 pub fn colour(c: u8) -> Rgb {
@@ -81,136 +85,367 @@ pub fn colour(c: u8) -> Rgb {
     ][c as usize]
 }
 
-pub struct Painter<'a> {
-    pub w: i32,
-    pub clip: Rect,
-    pub fonts: &'a Type,
+/// An 8-bit coverage as the 0..=256 that blending uses, so that full is full.
+#[inline(always)]
+fn level(a: u8) -> u32 {
+    a as u32 + (a >> 7) as u32
 }
 
-impl Painter<'_> {
-    /// The part of `r` that will show, and the back buffer.
-    fn rows(&self, r: Rect) -> (Rect, &'static mut [Rgb]) {
-        (r.and(&self.clip), canvas::back())
+pub struct Painter {
+    /// Width of the picture.
+    pub w: i32,
+    pub clip: Rect,
+    /// Draw into `canvas::layer` instead of `canvas::back`.
+    pub apart: bool,
+}
+
+/// The pixels under a window's corners, to round them after it is drawn.
+pub struct Corners([Rgb; 4 * (Corners::MAX * Corners::MAX)]);
+
+impl Corners {
+    const MAX: usize = 12;
+}
+
+impl Painter {
+    pub fn new(w: i32, clip: Rect) -> Painter {
+        Painter { w, clip, apart: false }
+    }
+
+    /// The same, but only within `r`.
+    pub fn within(&self, r: &Rect) -> Painter {
+        Painter { clip: self.clip.and(r), ..*self }
+    }
+
+    fn pixels(&self) -> &'static mut [Rgb] {
+        if self.apart { canvas::layer() } else { canvas::back() }
+    }
+
+    fn hidden(&self, r: Rect) -> bool {
+        r.and(&self.clip).is_empty()
+    }
+
+    /// The part of row `y` from `x0` to `x1` that is within the clip. `y` must be.
+    fn span(&self, y: i32, x0: i32, x1: i32) -> &'static mut [Rgb] {
+        let (a, b) = (x0.max(self.clip.x), x1.min(self.clip.right()));
+        let at = (y * self.w) as usize;
+        if a >= b { &mut [] } else { &mut self.pixels()[at + a as usize..at + b as usize] }
+    }
+
+    fn rows(&self, r: Rect) -> core::ops::Range<i32> {
+        r.y.max(self.clip.y)..r.bottom().min(self.clip.bottom())
+    }
+
+    fn dot(&self, x: i32, y: i32, grey: u32, a: u32) {
+        if self.clip.has(x, y) {
+            blend(&mut self.pixels()[(y * self.w + x) as usize], grey, a);
+        }
     }
 
     pub fn ground(&self) {
-        let (r, back) = self.rows(self.clip);
-        let bg = canvas::bg();
+        let r = self.clip;
+        let (to, bg) = (self.pixels(), canvas::bg());
         for y in r.y..r.bottom() {
             let at = (y * self.w + r.x) as usize;
-            back[at..at + r.w as usize].copy_from_slice(&bg[at..at + r.w as usize]);
+            to[at..at + r.w as usize].copy_from_slice(&bg[at..at + r.w as usize]);
         }
     }
 
     pub fn fill(&self, r: Rect, c: u8) {
-        let (r, back) = self.rows(r);
-        if r.is_empty() {
+        for y in self.rows(r) {
+            self.span(y, r.x, r.right()).fill(colour(c));
+        }
+    }
+
+    /// Fill `r`, whose corners are round, `a` of 256 opaque.
+    pub fn glass(&self, r: Rect, radius: i32, c: u8, a: u32) {
+        if self.hidden(r) {
             return;
         }
-        for y in r.y..r.bottom() {
-            let at = (y * self.w + r.x) as usize;
-            back[at..at + r.w as usize].fill(colour(c));
+        let grey = colour(c) & 0xff;
+        let n = radius.min(r.w / 2).min(r.h / 2).max(0);
+        let corner = marks::corner(n as usize);
+        for y in self.rows(r) {
+            let deep = (y - r.y).min(r.bottom() - 1 - y);
+            let row = if deep < n { &corner[(deep * n) as usize..((deep + 1) * n) as usize] } else { &[] };
+            for (i, &v) in row.iter().enumerate() {
+                let part = level(v) * a >> 8;
+                self.dot(r.x + i as i32, y, grey, part);
+                self.dot(r.right() - 1 - i as i32, y, grey, part);
+            }
+            let k = row.len() as i32;
+            let middle = self.span(y, r.x + k, r.right() - k);
+            if a >= 256 {
+                middle.fill(colour(c));
+            } else {
+                canvas::tint_row(middle, grey, a);
+            }
         }
     }
 
-    pub fn frame(&self, r: Rect, t: i32, c: u8) {
-        self.fill(rect(r.x, r.y, r.w, t), c);
-        self.fill(rect(r.x, r.bottom() - t, r.w, t), c);
-        self.fill(rect(r.x, r.y + t, t, r.h - 2 * t), c);
-        self.fill(rect(r.right() - t, r.y + t, t, r.h - 2 * t), c);
+    pub fn round(&self, r: Rect, radius: i32, c: u8) {
+        self.glass(r, radius, c, 256);
     }
 
-    /// Halve the brightness of everything drawn so far within `r`.
+    /// A border `t` pixels thick inside `r`, `a` of 256 opaque.
+    pub fn ring(&self, r: Rect, radius: i32, t: i32, c: u8, a: u32) {
+        if self.hidden(r) || t <= 0 {
+            return;
+        }
+        let grey = colour(c) & 0xff;
+        let n = radius.min(r.w / 2).min(r.h / 2).max(0);
+        let inner = (n - t).max(0);
+        let (outside, inside) = (marks::corner(n as usize), marks::corner(inner as usize));
+        for y in self.rows(r) {
+            let deep = (y - r.y).min(r.bottom() - 1 - y);
+            if deep < n {
+                for i in 0..n {
+                    let (u, v) = (i - t, deep - t);
+                    let hole = match (u >= 0 && v >= 0, u < inner && v < inner) {
+                        (false, _) => 0,
+                        (true, true) => inside[(v * inner + u) as usize],
+                        (true, false) => 255,
+                    };
+                    let part = level(outside[(deep * n + i) as usize].saturating_sub(hole)) * a >> 8;
+                    self.dot(r.x + i, y, grey, part);
+                    self.dot(r.right() - 1 - i, y, grey, part);
+                }
+            }
+            let k = if deep < n { n } else { 0 };
+            if deep < t {
+                canvas::tint_row(self.span(y, r.x + k, r.right() - k), grey, a);
+            } else if k == 0 {
+                canvas::tint_row(self.span(y, r.x, r.x + t), grey, a);
+                canvas::tint_row(self.span(y, r.right() - t, r.right()), grey, a);
+            }
+        }
+    }
+
+    /// The soft shadow of something with round corners, `a` of 256 strong.
+    /// Nothing is drawn where it would be covered anyway.
+    pub fn shadow(&self, r: Rect, radius: i32, a: u32) {
+        let s = rect(r.x, r.y + DROP, r.w, r.h);
+        let outer = s.inset(-SOFT);
+        if self.hidden(outer) {
+            return;
+        }
+        // How dark at a distance inside (or outside) one edge.
+        let edge = |d: i32| {
+            let t = (d + SOFT).clamp(0, 2 * SOFT);
+            (t * t * (3 * 2 * SOFT - 2 * t) * 256 / (8 * SOFT * SOFT * SOFT)) as u32
+        };
+        let solid = rect(r.x, r.y + radius, r.w, r.h - 2 * radius);
+        for y in self.rows(outer) {
+            let down = edge((y - s.y).min(s.bottom() - 1 - y)) * a >> 8;
+            let side = |from: i32, to: i32| {
+                for x in from.max(self.clip.x)..to.min(self.clip.right()) {
+                    let across = edge((x - s.x).min(s.right() - 1 - x));
+                    let p = &mut self.pixels()[(y * self.w + x) as usize];
+                    *p = theme::grey((*p & 0xff) * (256 - (down * across >> 8)) >> 8);
+                }
+            };
+            if y >= solid.y && y < solid.bottom() {
+                side(outer.x, r.x);
+                side(r.right(), outer.right());
+                continue;
+            }
+            // Past here the sides no longer make a difference.
+            let (left, right) = (s.x + SOFT, s.right() - SOFT);
+            if left >= right {
+                side(outer.x, outer.right());
+                continue;
+            }
+            side(outer.x, left);
+            if y < r.y || y >= r.bottom() {
+                canvas::tint_row(self.span(y, left, right), 0, down);
+            }
+            side(right, outer.right());
+        }
+    }
+
+    /// Darken everything drawn so far within `r`.
     pub fn dim(&self, r: Rect) {
-        let (r, back) = self.rows(r);
+        for y in self.rows(r) {
+            canvas::tint_row(self.span(y, r.x, r.right()), 0, 128);
+        }
+    }
+
+    pub fn under_corners(&self, r: Rect) -> Corners {
+        let mut out = Corners([0; 4 * Corners::MAX * Corners::MAX]);
+        each_corner(r, |i, x, y| {
+            if self.clip.has(x, y) {
+                out.0[i] = self.pixels()[(y * self.w + x) as usize];
+            }
+        });
+        out
+    }
+
+    /// Put back what was under the corners of `r`, outside `radius`.
+    pub fn cut_corners(&self, r: Rect, radius: i32, under: &Corners) {
+        let n = radius as usize;
+        let shape = marks::corner(n);
+        each_corner(r, |i, x, y| {
+            let at = i % (Corners::MAX * Corners::MAX);
+            let (u, v) = (at % Corners::MAX, at / Corners::MAX);
+            if u < n && v < n && self.clip.has(x, y) {
+                let p = &mut self.pixels()[(y * self.w + x) as usize];
+                blend(p, under.0[i] & 0xff, 256 - level(shape[v * n + u]));
+            }
+        });
+    }
+
+    /// Copy `part` of the layer to `to`, larger or smaller if need be, with round
+    /// corners and `a` of 256 opaque.
+    pub fn lift(&self, part: Rect, to: Rect, radius: i32, a: u32) {
+        let size = (part.w, part.h);
+        if self.hidden(to) || a == 0 || size.0 < 2 || size.1 < 2 {
+            return;
+        }
+        let from = &canvas::layer()[(part.y * self.w + part.x) as usize..];
+        let n = radius.min(to.w / 2).min(to.h / 2).max(0);
+        let corner = marks::corner(n as usize);
+        let same = (to.w, to.h) == size;
+        let (step_x, step_y) = ((size.0 << 16) / to.w.max(1), (size.1 << 16) / to.h.max(1));
+        let mut line = [0; MAX_W];
+        for y in self.rows(to) {
+            let (x0, x1) = (to.x.max(self.clip.x), to.right().min(self.clip.right()));
+            let out = self.span(y, to.x, to.right());
+            let line = &mut line[..out.len()];
+            let row: &[Rgb] = if same {
+                let at = ((y - to.y) * self.w + x0 - to.x) as usize;
+                &from[at..at + out.len()]
+            } else {
+                // Between the two nearest rows, and the two nearest pixels.
+                let v = ((y - to.y) * step_y).min((size.1 - 2) << 16);
+                let (down, fy) = ((v >> 16) * self.w, (v >> 8 & 0xff) as u32);
+                let one = &from[down as usize..][..size.0 as usize];
+                let two = &from[(down + self.w) as usize..][..size.0 as usize];
+                let last = (size.0 - 2) << 16;
+                let mut u = (x0 - to.x) * step_x;
+                for p in line.iter_mut() {
+                    let at = u.min(last);
+                    let (i, fx) = ((at >> 16) as usize, (at >> 8 & 0xff) as u32);
+                    let top = (one[i] & 0xff) * (256 - fx) + (one[i + 1] & 0xff) * fx;
+                    let low = (two[i] & 0xff) * (256 - fx) + (two[i + 1] & 0xff) * fx;
+                    *p = theme::grey((top * (256 - fy) + low * fy) >> 16);
+                    u += step_x;
+                }
+                line
+            };
+            let deep = (y - to.y).min(to.bottom() - 1 - y);
+            let k = if deep < n { n } else { 0 };
+            for x in (x0..x1.min(to.x + k)).chain((to.right() - k).max(x0)..x1) {
+                let i = (x - to.x).min(to.right() - 1 - x);
+                let part = level(corner[(deep * n + i) as usize]) * a >> 8;
+                blend(&mut out[(x - x0) as usize], row[(x - x0) as usize] & 0xff, part);
+            }
+            let (l, r) = ((to.x + k - x0).max(0), (to.right() - k - x0).min(out.len() as i32));
+            if l < r {
+                let (l, r) = (l as usize, r as usize);
+                if a >= 256 {
+                    out[l..r].copy_from_slice(&row[l..r]);
+                } else {
+                    canvas::mix_row(&mut out[l..r], &row[l..r], a);
+                }
+            }
+        }
+    }
+
+    /// Blend one grey through some coverage.
+    fn cover(&self, bits: &[u8], w: usize, h: usize, x: i32, y: i32, c: u8) {
+        let r = rect(x, y, w as i32, h as i32).and(&self.clip);
         if r.is_empty() {
             return;
         }
-        for y in r.y..r.bottom() {
-            let at = (y * self.w + r.x) as usize;
-            for p in &mut back[at..at + r.w as usize] {
-                *p = (*p >> 1) & 0x7f7f7f;
+        let grey = colour(c) & 0xff;
+        for yy in r.y..r.bottom() {
+            let from = (yy - y) as usize * w + (r.x - x) as usize;
+            let n = r.w as usize;
+            for (p, &a) in self.span(yy, r.x, r.right()).iter_mut().zip(&bits[from..from + n]) {
+                if a != 0 {
+                    blend(p, grey, level(a));
+                }
             }
         }
     }
 
     pub fn mask(&self, m: &Mask, x: i32, y: i32, c: u8) {
-        let (r, back) = self.rows(rect(x, y, m.w as i32, m.h as i32));
-        if r.is_empty() {
-            return;
-        }
-        // Text is grey on grey, so one channel stands for all three.
-        let grey = (colour(c) & 0xff) as i32;
-        let data = m.data();
-        for yy in r.y..r.bottom() {
-            let from = (yy - y) as usize * m.w + (r.x - x) as usize;
-            let at = (yy * self.w + r.x) as usize;
-            let n = r.w as usize;
-            for (p, &a) in back[at..at + n].iter_mut().zip(&data[from..from + n]) {
-                if a != 0 {
-                    let old = (*p & 0xff) as i32;
-                    *p = (old + (grey - old) * (a as i32 + 1) / 256) as u32 * 0x010101;
-                }
-            }
-        }
+        self.cover(m.data(), m.w, m.h, x, y, c);
+    }
+
+    /// The small emblem, vertically centred on `y`.
+    pub fn emblem(&self, x: i32, y: i32, c: u8) {
+        let (w, h, bits) = sprite::mark();
+        self.cover(bits, w, h, x, y - h as i32 / 2, c);
     }
 
     pub fn sprite(&self, s: &Sprite, x: i32, y: i32) {
-        let (r, back) = self.rows(rect(x, y, s.w as i32, s.h as i32));
+        let r = rect(x, y, s.w as i32, s.h as i32).and(&self.clip);
         if r.is_empty() {
             return;
         }
         for yy in r.y..r.bottom() {
             let from = (yy - y) as usize * s.w + (r.x - x) as usize;
-            let at = (yy * self.w + r.x) as usize;
-            for i in 0..r.w as usize {
-                let a = s.alpha[from + i] as i32;
+            for (i, p) in self.span(yy, r.x, r.right()).iter_mut().enumerate() {
+                let a = s.alpha[from + i];
                 if a != 0 {
-                    let p = &mut back[at + i];
-                    let old = (*p & 0xff) as i32;
-                    *p = (old + (s.grey[from + i] as i32 - old) * (a + 1) / 256) as u32 * 0x010101;
+                    blend(p, s.grey[from + i] as u32, level(a));
                 }
             }
         }
     }
 
-    /// Text with its origin at `x` and its cap line at `y`.
+    /// Text that starts at `x`, with the top of its capitals at `y`.
     pub fn text(&self, style: u8, text: &[u8], x: i32, y: i32, c: u8) {
-        let face = &self.fonts.faces[style as usize];
-        let step = ui::METRICS[style as usize].1;
-        if y + face.cap as i32 + face.descent as i32 + 2 < self.clip.y || y - 4 > self.clip.bottom() {
+        if y + 2 * cap(style) < self.clip.y || y - cap(style) > self.clip.bottom() {
             return;
         }
-        // Start and stop near the clip: a line can be far longer than it.
-        let first = ((self.clip.x - x) / step - 1).max(0) as usize;
-        let last = ((self.clip.right() - x) / step + 2).max(0) as usize;
-        for (i, &b) in text.iter().enumerate().take(last).skip(first) {
-            let (m, bearing) = face.glyph(b);
-            if m.w != 0 {
-                self.mask(m, x + i as i32 * step + bearing, y + bearing, c);
+        // In sixteenths of a pixel. A line can be far longer than the clip.
+        let mut pen = x * 16;
+        let (start, end) = ((self.clip.x - 40) * 16, (self.clip.right() + 8) * 16);
+        for &b in text {
+            if pen > end {
+                break;
             }
+            if pen >= start && b != b' ' {
+                let g = font::glyph(style, (pen >> 2 & 3) as usize, b);
+                self.cover(g.bits, g.w, g.h, (pen >> 4) + g.x, y + g.y, c);
+            }
+            pen += ui::advance(style, b);
         }
     }
 
     /// One line of text within `r`, vertically centred on its capitals, and cut
     /// off with "..." if it does not fit. A width of 0 means unlimited.
     pub fn label(&self, style: u8, text: &[u8], r: Rect, align: u8, c: u8) {
-        let (cap, step, _) = ui::METRICS[style as usize];
-        let y = r.y + (r.h - cap) / 2;
-        let fits = if r.w > 0 { (r.w / step) as usize } else { usize::MAX };
-        if text.len() > fits {
-            let keep = fits.saturating_sub(3);
+        let y = r.y + (r.h - cap(style)) / 2;
+        let fits = if r.w > 0 { ui::fitting(style, text, r.w) } else { text.len() };
+        if fits < text.len() {
+            let dots = b"...";
+            let keep = ui::fitting(style, text, r.w - width(style, dots));
             self.text(style, &text[..keep], r.x, y, c);
-            self.text(style, &b"..."[..fits.min(3)], r.x + width(style, keep), y, c);
+            let room = r.w - width(style, &text[..keep]);
+            self.text(style, &dots[..ui::fitting(style, dots, room)], r.x + width(style, &text[..keep]), y, c);
             return;
         }
-        let w = width(style, text.len());
         let x = match align {
-            ui::RIGHT => r.right() - w,
-            ui::CENTRE => r.x + (r.w - w) / 2,
-            _ => r.x,
+            ui::LEFT => r.x,
+            ui::RIGHT => r.right() - width(style, text),
+            _ => r.x + (r.w - width(style, text)) / 2,
         };
         self.text(style, text, x, y, c);
+    }
+}
+
+/// Call `f` for each pixel near the corners of `r`, counted from the outside in.
+fn each_corner(r: Rect, mut f: impl FnMut(usize, i32, i32)) {
+    let n = Corners::MAX as i32;
+    for v in 0..n {
+        for u in 0..n {
+            let (l, t, rr, b) = (r.x + u, r.y + v, r.right() - 1 - u, r.bottom() - 1 - v);
+            for (k, (x, y)) in [(l, t), (rr, t), (l, b), (rr, b)].into_iter().enumerate() {
+                f(((k as i32 * n + v) * n + u) as usize, x, y);
+            }
+        }
     }
 }
 
@@ -226,8 +461,8 @@ pub struct Pointer {
 }
 
 impl Pointer {
-    pub fn new(shape: crate::marks::Cursor, x: i32, y: i32) -> Pointer {
-        let (fill, outline, hot) = crate::marks::cursor(shape);
+    pub fn new(shape: marks::Cursor, x: i32, y: i32) -> Pointer {
+        let (fill, outline, hot) = marks::cursor(shape);
         Pointer { x, y, fill, outline, hot }
     }
 
@@ -238,7 +473,7 @@ impl Pointer {
 
     fn over(&self, row: &mut [Rgb], from: i32, y: i32) {
         let a = self.area();
-        for (m, c) in [(&self.outline, theme::VOID), (&self.fill, theme::SIGNAL)] {
+        for (m, c) in [(&self.outline, theme::SIGNAL), (&self.fill, theme::BLACK)] {
             let line = y - a.y;
             if line < 0 || line >= m.h as i32 {
                 continue;
@@ -247,9 +482,7 @@ impl Pointer {
             for (i, &v) in data.iter().enumerate() {
                 let at = a.x + i as i32 - from;
                 if v != 0 && at >= 0 && (at as usize) < row.len() {
-                    let old = (row[at as usize] & 0xff) as i32;
-                    let new = old + ((c & 0xff) as i32 - old) * (v as i32 + 1) / 256;
-                    row[at as usize] = new as u32 * 0x010101;
+                    blend(&mut row[at as usize], c & 0xff, level(v));
                 }
             }
         }
@@ -268,11 +501,15 @@ pub fn present(fb: &Framebuffer, view: &View, size: (i32, i32), r: Rect, pointer
     let p = pointer.area();
     for y in r.y..r.bottom() {
         let at = (y * size.0 + r.x) as usize;
-        line.copy_from_slice(&back[at..at + r.w as usize]);
-        if y >= p.y && y < p.bottom() {
-            pointer.over(line, r.x, y);
+        let row = &back[at..at + r.w as usize];
+        let (x, y) = (view.ox + r.x as usize, view.oy + y as usize);
+        if (y - view.oy) as i32 >= p.y && ((y - view.oy) as i32) < p.bottom() {
+            line.copy_from_slice(row);
+            pointer.over(line, r.x, (y - view.oy) as i32);
+            canvas::put(fb, x, y, line);
+        } else {
+            canvas::put(fb, x, y, row);
         }
-        canvas::put(fb, view.ox + r.x as usize, view.oy + y as usize, line);
     }
 }
 

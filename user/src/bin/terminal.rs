@@ -16,7 +16,6 @@ use vos::{right, sys, text, Error, Handle, FOREVER, STATUS_FAULT, STATUS_KILLED}
 vos::main!(main);
 
 const PAD: i32 = 10;
-const CELL: i32 = 8;
 const ROW: i32 = 18;
 const KEEP: usize = 1000;
 /// Most that `cat`, `cp` and a program's output to a file may handle.
@@ -193,7 +192,7 @@ impl Term {
         for (i, at) in (first..total.min(first + rows)).enumerate() {
             let y = PAD + i as i32 * ROW;
             if let Some((text, colour)) = self.lines.get(at) {
-                s.text(BODY, text, PAD, y, *colour);
+                s.text(MONO, text, PAD, y, *colour);
                 continue;
             }
             let row = at - self.lines.len();
@@ -201,14 +200,14 @@ impl Term {
             // The prompt stands out from what is typed.
             let lead = if row == 0 { self.prompt().chars().count().min(part.len()) } else { 0 };
             let (a, b): (String, String) = (part.chars().take(lead).collect(), part.chars().skip(lead).collect());
-            s.text(BODY, &a, PAD, y, SIGNAL);
-            s.text(BODY, &b, PAD + lead as i32 * CELL, y, ICE);
+            s.text(MONO, &a, PAD, y, SIGNAL);
+            s.text(MONO, &b, PAD + lead as i32 * CELL, y, ICE);
             if let Some(c) = caret.filter(|c| c / n == row) {
                 let r = [PAD + (c % n) as i32 * CELL, y + 2, CELL, 14];
                 if self.focused {
                     s.fill(r, ICE);
                     if let Some(ch) = typed.get(c) {
-                        s.text(BODY, &ch.to_string(), r[0], y, VOID);
+                        s.text(MONO, &ch.to_string(), r[0], y, VOID);
                     }
                 } else {
                     s.frame(r, 1, FOG);

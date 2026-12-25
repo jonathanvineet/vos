@@ -1,12 +1,10 @@
-//! Software canvas: an RGB backbuffer we composite into, then blit to the
-//! hardware framebuffer once per frame.
+//! The picture in memory, and getting it onto the display.
 //!
-//! Everything is drawn in plain 0x00RRGGBB. Conversion to the framebuffer's
-//! actual channel layout happens only in `present`, so no drawing code has to
-//! care about pixel format.
+//! Everything is drawn in plain 0x00RRGGBB, always a grey. Conversion to the
+//! display's own format happens only in `put`, so no drawing code has to care.
 //!
-//! Blending is 8-bit integer throughout — the per-pixel loops run over a
-//! million pixels a frame and may be emulated, so no floats down there.
+//! The kernel may be emulated and has no vector registers, so whatever runs over
+//! many pixels is integer and does two of them at a time in one register.
 
 use crate::limine::Framebuffer;
 use crate::theme::{self, Rgb};
@@ -21,136 +19,96 @@ pub const MAX_PIX: usize = MAX_W * MAX_H;
 pub struct Shared<T>(pub UnsafeCell<T>);
 unsafe impl<T> Sync for Shared<T> {}
 
-static BACK: Shared<[Rgb; MAX_PIX]> = Shared(UnsafeCell::new([0; MAX_PIX]));
-static BG: Shared<[Rgb; MAX_PIX]> = Shared(UnsafeCell::new([0; MAX_PIX]));
+type Picture = Shared<[Rgb; MAX_PIX]>;
+
+/// What the screen shows, without the pointer.
+static BACK: Picture = Shared(UnsafeCell::new([0; MAX_PIX]));
+/// The desktop's ground.
+static BG: Picture = Shared(UnsafeCell::new([0; MAX_PIX]));
+/// One thing that is moving, drawn once at the top left and then only copied.
+static LAYER: Picture = Shared(UnsafeCell::new([0; MAX_PIX]));
+
+fn all(p: &'static Picture) -> &'static mut [Rgb] {
+    unsafe { core::slice::from_raw_parts_mut(p.0.get() as *mut Rgb, MAX_PIX) }
+}
 
 pub fn back() -> &'static mut [Rgb] {
-    unsafe { core::slice::from_raw_parts_mut(BACK.0.get() as *mut Rgb, MAX_PIX) }
+    all(&BACK)
 }
-
 pub fn bg() -> &'static mut [Rgb] {
-    unsafe { core::slice::from_raw_parts_mut(BG.0.get() as *mut Rgb, MAX_PIX) }
+    all(&BG)
+}
+pub fn layer() -> &'static mut [Rgb] {
+    all(&LAYER)
 }
 
-/// Convert a 0.0..=1.0 alpha to the 0..=256 fixed-point form used internally.
-#[inline(always)]
-pub fn a8(a: f32) -> u32 {
-    let v = (a * 256.0) as i32;
-    v.clamp(0, 256) as u32
-}
-
-/// A drawable surface: `w * h` pixels, row-major, no padding.
+/// The size of the composition.
+#[derive(Clone, Copy)]
 pub struct Canvas {
     pub w: usize,
     pub h: usize,
 }
 
-impl Canvas {
-    #[inline(always)]
-    pub fn idx(&self, x: usize, y: usize) -> usize {
-        y * self.w + x
+/// Where the composition sits inside a possibly larger display.
+#[derive(Clone, Copy)]
+pub struct View {
+    pub ox: usize,
+    pub oy: usize,
+}
+
+// ---------------------------------------------------------------------------
+// Blending. Amounts are 0..=256.
+// ---------------------------------------------------------------------------
+
+#[inline(always)]
+pub fn blend(p: &mut Rgb, grey: u32, a: u32) {
+    let old = *p & 0xff;
+    *p = theme::grey((old * (256 - a) + grey * a) >> 8);
+}
+
+/// The low channel of two pixels at once.
+const TWO: u64 = 0x0000_00ff_0000_00ff;
+
+#[inline(always)]
+fn load(p: &[Rgb]) -> u64 {
+    p[0] as u64 | (p[1] as u64) << 32
+}
+
+#[inline(always)]
+fn store(p: &mut [Rgb], greys: u64) {
+    let v = greys * 0x01_0101;
+    p[0] = v as u32;
+    p[1] = (v >> 32) as u32;
+}
+
+/// Move a row `a` of the way towards another.
+pub fn mix_row(to: &mut [Rgb], from: &[Rgb], a: u32) {
+    let (a, b) = (a as u64, 256 - a as u64);
+    let mut d = to.chunks_exact_mut(2);
+    let mut s = from.chunks_exact(2);
+    for (d, s) in (&mut d).zip(&mut s) {
+        store(d, (((load(d) & TWO) * b + (load(s) & TWO) * a) >> 8) & TWO);
     }
-
-    /// Alpha-blend one pixel with fixed-point alpha (0..=256).
-    #[inline(always)]
-    pub fn blend8(&self, x: i32, y: i32, c: Rgb, a: u32) {
-        if a == 0 || x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 {
-            return;
-        }
-        let i = self.idx(x as usize, y as usize);
-        let buf = back();
-        buf[i] = blend_rgb(buf[i], c, a);
-    }
-
-    pub fn rect(&self, x: i32, y: i32, w: i32, h: i32, c: Rgb, a: f32) {
-        let a = a8(a);
-        for yy in y..y + h {
-            for xx in x..x + w {
-                self.blend8(xx, yy, c, a);
-            }
-        }
-    }
-
-    /// Composite an 8-bit coverage mask at (ox, oy) in colour `c`.
-    pub fn mask(&self, m: &crate::raster::Mask, ox: i32, oy: i32, c: Rgb, a: f32) {
-        let ga = a8(a);
-        if ga == 0 {
-            return;
-        }
-        let data = m.data();
-        for my in 0..m.h {
-            let y = oy + my as i32;
-            if y < 0 || y >= self.h as i32 {
-                continue;
-            }
-            let row = &data[my * m.w..my * m.w + m.w];
-            for (mx, &cov) in row.iter().enumerate() {
-                if cov == 0 {
-                    continue;
-                }
-                self.blend8(ox + mx as i32, y, c, (cov as u32 * ga) >> 8);
-            }
-        }
-    }
-
-    /// Like `mask`, but the colour is chosen per row/column by `f(u, v)` —
-    /// used for the highlight sweep across the emblem.
-    pub fn mask_shaded<F>(&self, m: &crate::raster::Mask, ox: i32, oy: i32, a: f32, f: F)
-    where
-        F: Fn(f32, f32) -> Rgb,
-    {
-        let ga = a8(a);
-        if ga == 0 {
-            return;
-        }
-        let data = m.data();
-        for my in 0..m.h {
-            let y = oy + my as i32;
-            if y < 0 || y >= self.h as i32 {
-                continue;
-            }
-            let v = my as f32 / m.h as f32;
-            let row = &data[my * m.w..my * m.w + m.w];
-            for (mx, &cov) in row.iter().enumerate() {
-                if cov == 0 {
-                    continue;
-                }
-                let u = mx as f32 / m.w as f32;
-                self.blend8(ox + mx as i32, y, f(u, v), (cov as u32 * ga) >> 8);
-            }
-        }
-    }
-
-    /// Push the backbuffer to the hardware framebuffer.
-    pub fn present(&self, fb: &Framebuffer, view: &View) {
-        let bpp = fb.bpp as usize / 8;
-        let src = back();
-        let standard =
-            fb.red_mask_shift == 16 && fb.green_mask_shift == 8 && fb.blue_mask_shift == 0;
-
-        for y in 0..self.h {
-            let row = unsafe {
-                fb.address
-                    .add((y + view.oy) * fb.pitch as usize + view.ox * bpp)
-            };
-            let sline = &src[y * self.w..y * self.w + self.w];
-
-            if standard && bpp == 4 {
-                unsafe {
-                    core::ptr::copy_nonoverlapping(sline.as_ptr() as *const u8, row, self.w * 4);
-                }
-            } else {
-                for (x, &c) in sline.iter().enumerate() {
-                    let (r, g, b) = theme::parts(c);
-                    let px = (r << fb.red_mask_shift)
-                        | (g << fb.green_mask_shift)
-                        | (b << fb.blue_mask_shift);
-                    unsafe { core::ptr::write_volatile(row.add(x * bpp) as *mut u32, px) };
-                }
-            }
-        }
+    for (d, s) in d.into_remainder().iter_mut().zip(s.remainder()) {
+        blend(d, s & 0xff, a as u32);
     }
 }
+
+/// Move a row `a` of the way towards one grey.
+pub fn tint_row(to: &mut [Rgb], grey: u32, a: u32) {
+    let (add, b) = ((grey as u64 * a as u64) * 0x1_0000_0001, 256 - a as u64);
+    let mut d = to.chunks_exact_mut(2);
+    for d in &mut d {
+        store(d, (((load(d) & TWO) * b + add) >> 8) & TWO);
+    }
+    for d in d.into_remainder() {
+        blend(d, grey, a);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The display
+// ---------------------------------------------------------------------------
 
 /// Copy one row of pixels to the display.
 pub fn put(fb: &Framebuffer, x: usize, y: usize, row: &[Rgb]) {
@@ -166,34 +124,11 @@ pub fn put(fb: &Framebuffer, x: usize, y: usize, row: &[Rgb]) {
     }
 }
 
-/// Where the composition sits inside a possibly larger display.
-pub struct View {
-    pub ox: usize,
-    pub oy: usize,
-}
-
 /// Paint the whole physical display black once, so the letterbox around a
 /// centred viewport isn't leftover firmware output.
 pub fn clear_display(fb: &Framebuffer) {
-    let bpp = fb.bpp as usize / 8;
     for y in 0..fb.height as usize {
         let row = unsafe { fb.address.add(y * fb.pitch as usize) };
-        for x in 0..fb.width as usize {
-            unsafe { core::ptr::write_volatile(row.add(x * bpp) as *mut u32, 0) };
-        }
+        unsafe { core::ptr::write_bytes(row, 0, fb.width as usize * 4) };
     }
-}
-
-#[inline(always)]
-fn blend_rgb(dst: Rgb, src: Rgb, a: u32) -> Rgb {
-    let dr = (dst >> 16) & 0xff;
-    let dg = (dst >> 8) & 0xff;
-    let db = dst & 0xff;
-    let sr = (src >> 16) & 0xff;
-    let sg = (src >> 8) & 0xff;
-    let sb = src & 0xff;
-    let r = dr as i32 + (((sr as i32 - dr as i32) * a as i32) >> 8);
-    let g = dg as i32 + (((sg as i32 - dg as i32) * a as i32) >> 8);
-    let b = db as i32 + (((sb as i32 - db as i32) * a as i32) >> 8);
-    ((r as u32) << 16) | ((g as u32) << 8) | b as u32
 }

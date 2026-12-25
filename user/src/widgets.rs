@@ -11,7 +11,7 @@ pub fn hit(r: Rect, x: i32, y: i32) -> bool {
 }
 
 pub fn button_width(text: &str) -> i32 {
-    (width(BODY, text) + 32).max(88)
+    (width(STRONG, text) + 28).max(76)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -23,14 +23,14 @@ pub enum Look {
 }
 
 pub fn button(s: &mut Scene, r: Rect, text: &str, look: Look) {
-    s.fill(r, COAL);
-    if look != Look::Disabled {
-        s.frame(r, 1, FOG);
-    }
-    s.label(BODY, text, r, CENTRE, if look == Look::Disabled { FOG } else { ICE });
-    if look == Look::Focused {
-        s.frame([r[0] - 4, r[1] - 4, r[2] + 8, r[3] + 8], 2, SIGNAL);
-    }
+    // The one that Enter means is light.
+    let (body, style, colour) = match look {
+        Look::Plain => (IRON, BODY, ICE),
+        Look::Focused => (ICE, STRONG, VOID),
+        Look::Disabled => (SLATE, BODY, FOG),
+    };
+    s.round(r, 7, body);
+    s.label(style, text, r, CENTRE, colour);
 }
 
 /// One line of text being typed.
@@ -84,14 +84,16 @@ impl Field {
     }
 
     pub fn draw(&self, s: &mut Scene, r: Rect) {
-        s.fill(r, VOID);
-        s.frame(r, 2, SIGNAL);
+        s.round(r, 7, FOG);
+        s.round([r[0] + 1, r[1] + 1, r[2] - 2, r[3] - 2], 6, VOID);
         // Keep the caret in view.
-        let fits = ((r[2] - 20) / METRICS[BODY as usize].1).max(1) as usize;
-        let from = self.at.saturating_sub(fits - 1);
-        let shown: String = self.chars[from..].iter().take(fits).collect();
-        s.label(BODY, &shown, [r[0] + 10, r[1], r[2] - 20, r[3]], LEFT, ICE);
-        let x = r[0] + 10 + (self.at - from) as i32 * METRICS[BODY as usize].1;
+        let room = r[2] - 20;
+        let wide = |a: usize, b: usize| width(BODY, &self.chars[a..b].iter().collect::<String>());
+        let from = (0..self.at).find(|&i| wide(i, self.at) < room).unwrap_or(self.at);
+        let fits = (from..=self.chars.len()).rev().find(|&i| wide(from, i) <= room).unwrap_or(from);
+        let shown: String = self.chars[from..fits].iter().collect();
+        s.label(BODY, &shown, [r[0] + 10, r[1], room, r[3]], LEFT, ICE);
+        let x = r[0] + 10 + wide(from, self.at);
         s.fill([x, r[1] + 7, 2, r[3] - 14], SIGNAL);
     }
 }
@@ -129,31 +131,34 @@ impl Dialog {
     fn area(&self) -> Rect {
         let w = 420.min(self.size.0 - 16);
         let rows = self.lines.len() as i32 * 18 + self.field.is_some() as i32 * 36;
-        let h = 108 + rows.max(20);
+        let h = 114 + rows.max(20);
         [(self.size.0 - w) / 2, ((self.size.1 - h) / 3).max(4), w, h]
     }
 
     fn button(&self, i: usize) -> Rect {
         let [x, y, w, h] = self.area();
         let after: i32 = self.buttons[i..].iter().map(|b| button_width(b) + 8).sum();
-        [x + w - 8 - after, y + h - 44, button_width(self.buttons[i]), 28]
+        [x + w - 10 - after, y + h - 46, button_width(self.buttons[i]), 28]
     }
 
     pub fn draw(&mut self, s: &mut Scene, w: i32, h: i32) {
         self.size = (w, h);
         let r @ [x, y, w, _] = self.area();
-        s.fill(r, COAL);
-        s.frame(r, 2, SIGNAL);
-        s.model(self.icon, 64, x + 16, y + 14);
-        let (left, room) = (x + 96, w - 112);
-        s.label(INPUT, &self.title, [left, y + 14, room, 24], LEFT, SIGNAL);
-        let mut at = y + 44;
+        // Set off from the window behind it by a dark edge.
+        s.round([r[0] - 1, r[1] - 1, r[2] + 2, r[3] + 2], 13, VOID);
+        s.round(r, 12, STEEL);
+        s.round([r[0] + 1, r[1] + 1, r[2] - 2, r[3] - 2], 11, SLATE);
+        s.icon(self.icon, 64, x + 18, y + 18);
+        let (left, room) = (x + 98, w - 116);
+        s.label(INPUT, &self.title, [left, y + 18, room, 24], LEFT, SIGNAL);
+        let mut at = y + 48;
         if let Some(f) = &self.field {
             f.draw(s, [left, at, room, 28]);
             at += 36;
         }
         for l in &self.lines {
-            s.label(BODY, l, [left, at, room, 18], LEFT, ICE);
+            // Paths in the type that tells every character apart.
+            s.label(if l.starts_with('/') { MONO } else { BODY }, l, [left, at, room, 18], LEFT, ICE);
             at += 18;
         }
         for (i, b) in self.buttons.iter().enumerate() {
@@ -196,7 +201,7 @@ pub fn scrollbar(s: &mut Scene, r: Rect, first: usize, shown: usize, total: usiz
     let len = (r[3] * shown as i32 / total as i32).max(24).min(r[3]);
     let room = (total - shown) as i32;
     let y = r[1] + (r[3] - len) * (first as i32).min(room) / room;
-    s.fill([r[0] + r[2] - 8, y, 6, len], FOG);
+    s.round([r[0] + r[2] - 9, y, 6, len], 3, FOG);
 }
 
 /// The first row to show so that `at` is among `shown` rows.

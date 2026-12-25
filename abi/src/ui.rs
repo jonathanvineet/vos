@@ -18,37 +18,63 @@ pub const BODY: u8 = 1;
 pub const INPUT: u8 = 2;
 pub const HEAD: u8 = 3;
 pub const FIGURE: u8 = 4;
-/// For each style: height of capitals, distance between characters, and
-/// distance between lines.
-pub const METRICS: [(i32, i32, i32); 5] =
-    [(9, 7, 16), (10, 8, 18), (12, 9, 21), (15, 11, 25), (20, 16, 33)];
+/// Every character equally wide, `CELL` pixels: for code, paths and tables.
+pub const MONO: u8 = 5;
+pub const CELL: i32 = 8;
+/// Like `BODY`, heavier: for titles.
+pub const STRONG: u8 = 6;
+pub const STYLES: u8 = 7;
+/// For each style: height of capitals, and distance between lines.
+pub use crate::advance::METRICS;
+use crate::advance::ADVANCE;
 
-/// 3D models, for `kind::MODEL`.
-pub mod icon {
-    pub const EMBLEM: u8 = 0;
-    pub const COWL: u8 = 1;
-    pub const BATARANG: u8 = 2;
-    pub const SIGNAL: u8 = 3;
-    pub const GRAPPLE: u8 = 4;
-    pub const CAR: u8 = 5;
-    pub const GARGOYLE: u8 = 6;
-    pub const TOWER: u8 = 7;
-    pub const CONSOLE: u8 = 8;
-    pub const CAPSULE: u8 = 9;
-    pub const COUNT: u8 = 10;
-    pub const SIZES: [i16; 4] = [36, 64, 96, 160];
+/// Distance from the start of one character to the next, in sixteenths of a pixel.
+pub fn advance(style: u8, byte: u8) -> i32 {
+    let row = &ADVANCE[style as usize];
+    row[(byte as usize).wrapping_sub(0x20).min(row.len() - 1)] as i32
 }
 
+/// How wide a line is, in whole pixels.
+pub fn measure(style: u8, text: &[u8]) -> i32 {
+    (text.iter().map(|&b| advance(style, b)).sum::<i32>() + 15) / 16
+}
+
+/// How many characters from the start of `text` fit in `width` pixels.
+pub fn fitting(style: u8, text: &[u8], width: i32) -> usize {
+    let mut at = 0;
+    text.iter().take_while(|&&b| { at += advance(style, b); at <= width * 16 }).count()
+}
+
+/// Pictures, for `kind::ICON`.
+pub mod icon {
+    pub const EMBLEM: u8 = 0;
+    pub const SHIELD: u8 = 1;
+    pub const EDITOR: u8 = 2;
+    pub const BELL: u8 = 3;
+    pub const WINDOWS: u8 = 4;
+    pub const APPS: u8 = 5;
+    pub const MONITOR: u8 = 6;
+    pub const WARNING: u8 = 7;
+    pub const TERMINAL: u8 = 8;
+    pub const FILES: u8 = 9;
+    pub const COUNT: u8 = 10;
+    pub const SIZES: [i16; 4] = [32, 64, 96, 128];
+}
+
+/// Roundest corner there is, in pixels.
+pub const MAX_RADIUS: u8 = 20;
+
 pub mod kind {
-    /// A solid rectangle.
+    /// A solid rectangle with corners of radius `style`.
     pub const FILL: u8 = 0;
-    /// A border, `style` pixels thick, inside the rectangle.
+    /// A border, `style` pixels thick, inside the rectangle, whose corners have
+    /// radius `flags`.
     pub const FRAME: u8 = 1;
     /// One line of text, its capitals centred in the height `h`. `flags` say
     /// how it sits in the width `w`, and it is cut to fit unless `w` is 0.
     pub const TEXT: u8 = 2;
-    /// Model number `style`, `w` pixels in size, one of `icon::SIZES`.
-    pub const MODEL: u8 = 3;
+    /// Picture number `style`, `w` pixels in size, one of `icon::SIZES`.
+    pub const ICON: u8 = 3;
     pub const COUNT: u8 = 4;
 }
 

@@ -147,17 +147,18 @@ fn check(items: &[Item], text: &[u8]) -> Result<(), Error> {
             // No screen is larger than this, and the rest is clipped away.
             kind::FILL => (i.w.min(1280) as u64) * (i.h.min(800) as u64),
             kind::FRAME => 2 * (i.w.min(1280) as u64 + i.h.min(800) as u64) * i.style as u64,
-            kind::MODEL => i.w as u64 * i.w as u64,
+            kind::ICON => i.w as u64 * i.w as u64,
             _ => i.len as u64 * CHARACTER,
         };
         let ok = ok
             && match i.kind {
                 kind::TEXT => {
                     let end = i.start.checked_add(i.len);
-                    i.style <= FIGURE && i.flags <= CENTRE && end.is_some_and(|e| e as usize <= text.len())
+                    i.style < STYLES && i.flags <= CENTRE && end.is_some_and(|e| e as usize <= text.len())
                 }
-                kind::FRAME => i.style <= MAX_FRAME,
-                kind::MODEL => i.style < icon::COUNT && icon::SIZES.contains(&i.w),
+                kind::FILL => i.style <= MAX_RADIUS,
+                kind::FRAME => i.style <= MAX_FRAME && i.flags <= MAX_RADIUS,
+                kind::ICON => i.style < icon::COUNT && icon::SIZES.contains(&i.w),
                 _ => true,
             };
         if !ok {

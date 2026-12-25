@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Trace the bat emblem from the reference artwork into kernel/src/emblem.rs.
+"""Trace the bat emblem from the reference artwork into tools/emblem.rs.
 
 The reference is a JPEG-ish render of the logo on a gradient, so the silhouette
 has to be recovered rather than simply thresholded:
@@ -22,7 +22,7 @@ from scipy import ndimage
 from skimage import measure, draw
 
 REF = sys.argv[1] if len(sys.argv) > 1 else "original-93f1aebc1c01737d34113b30395ea0c9.webp"
-OUT = "kernel/src/emblem.rs"
+OUT = "tools/emblem.rs"
 SMOOTH = 2.5      # gaussian sigma along the contour, in points
 TOLERANCE = 0.55  # Douglas-Peucker tolerance, in source pixels
 

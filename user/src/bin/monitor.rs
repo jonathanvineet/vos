@@ -114,7 +114,7 @@ impl App {
 
     fn tile(&self, s: &mut Scene, x: i32, w: i32, name: &str, value: &str, points: &[u32]) {
         let r = [x, 12, w, TILE];
-        s.fill(r, SLATE);
+        s.round(r, 10, SLATE);
         s.label(LABEL, name, [x + 12, 18, w, 16], LEFT, FOG);
         s.label(FIGURE, value, [x + 12, 44, 150, 40], LEFT, SIGNAL);
         // One bar for each second, the newest at the right and brightest.
@@ -141,7 +141,7 @@ impl App {
         s.label(LABEL, "State", [state, y, 100, 26], LEFT, FOG);
         s.label(LABEL, "Processor", [cpu - 100, y, 100, 26], RIGHT, FOG);
         s.label(LABEL, "Memory", [mem - 100, y, 100, 26], RIGHT, FOG);
-        s.fill([12, TOP - 1, w - 24, 1], STEEL);
+        s.fill([20, TOP - 2, w - 40, 1], IRON);
 
         let rows = self.rows();
         let at = self.at().unwrap_or(0);
@@ -150,8 +150,8 @@ impl App {
             let y = TOP + (i - self.first) as i32 * ROW;
             let mut c = ICE;
             if i == at {
-                s.fill([12, y, w - 24, ROW], ICE);
-                c = VOID;
+                s.round([12, y, w - 24, ROW], 6, STEEL);
+                c = SIGNAL;
             }
             s.label(BODY, p.name(), [24, y, state - 32, ROW], LEFT, c);
             s.label(BODY, if p.running != 0 { "Running" } else { "Waiting" }, [state, y, 100, ROW], LEFT, c);
@@ -221,7 +221,7 @@ impl App {
         }
         let lines = alloc::vec![String::from("Work it has not saved is lost.")];
         let title = format!("Stop {}?", p.name());
-        let d = Dialog::ask(icon::GARGOYLE, title, lines, alloc::vec!["Keep it running", "Stop process"]);
+        let d = Dialog::ask(icon::WARNING, title, lines, alloc::vec!["Keep it running", "Stop process"]);
         self.dialog = Some((d, p.id));
     }
 }

@@ -574,14 +574,16 @@ fn windows() -> Test {
     for bad in [
         Item { kind: kind::COUNT, ..good },
         Item { colour: COLOURS, ..good },
-        Item { style: 5, ..good },
+        Item { style: STYLES, ..good },
+        Item { kind: kind::FILL, style: MAX_RADIUS + 1, ..good },
+        Item { kind: kind::FRAME, style: 1, flags: MAX_RADIUS + 1, ..good },
         Item { flags: 3, ..good },
         Item { len: 5, ..good },
         Item { start: u32::MAX, len: 5, ..good },
         Item { w: -1, ..good },
         Item { h: i16::MIN, ..good },
-        Item { kind: kind::MODEL, style: icon::COUNT, w: 64, ..good },
-        Item { kind: kind::MODEL, style: 0, w: 63, ..good },
+        Item { kind: kind::ICON, style: icon::COUNT, w: 64, ..good },
+        Item { kind: kind::ICON, style: 0, w: 63, ..good },
     ] {
         ensure!(sys::draw(w, &[good, bad], b"text") == Err(Error::BadArgument));
     }
@@ -589,7 +591,7 @@ fn windows() -> Test {
     let many = alloc::vec![good; MAX_ITEMS + 1];
     ensure!(sys::draw(w, &many, b"text") == Err(Error::TooBig));
     ensure!(sys::draw(w, &[good], &alloc::vec![b'x'; MAX_TEXT + 1]) == Err(Error::TooBig));
-    let all = Item { kind: kind::FILL, w: i16::MAX, h: i16::MAX, x: i16::MIN, ..good };
+    let all = Item { kind: kind::FILL, style: 0, w: i16::MAX, h: i16::MAX, x: i16::MIN, ..good };
     ensure!(sys::draw(w, &[all; 5], b"") == Ok(()));
     ensure!(sys::draw(w, &[all; 6], b"") == Err(Error::TooBig));
 
