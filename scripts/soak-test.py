@@ -101,8 +101,10 @@ def main():
     def quiet():
         """Close everything and report what is still in use."""
         monitor("mouse_button 0")
-        for _ in range(25):
-            for k in ("esc", "esc", "ctrl-c", "alt-f4", "tab", "ret", "esc", "esc"):
+        for _ in range(40):
+            # Alt+Tab brings back minimised windows. An editor asks about
+            # unsaved work, and Tab moves to "Discard".
+            for k in ("esc", "esc", "alt-tab", "ctrl-c", "alt-f4", "tab", "ret", "esc", "esc"):
                 key(k)
             s = sample()
             if s[4] == 0 and s[3] <= 2:

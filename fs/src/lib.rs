@@ -318,6 +318,11 @@ impl<D: Disk> Fs<D> {
         self.seq
     }
 
+    /// How many files and folders there are.
+    pub fn count(&self) -> usize {
+        self.nodes.len()
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.dirty
     }

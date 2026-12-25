@@ -1239,6 +1239,14 @@ impl Desk {
     // --- time ---------------------------------------------------------------
 
     fn every_second(&mut self) {
+        #[cfg(feature = "soak")]
+        if time::micros() / 1_000_000 % 2 == 0 {
+            let (heap, mapped) = mem::heap::stats();
+            log!(
+                "soak: free {} heap {} mapped {} processes {} windows {} files {}",
+                mem::free_or_pooled(), heap, mapped, process::list().len() - 1, self.wins.len(), files::count(),
+            );
+        }
         let now = time::wall() / 60;
         let (idle, all) = sched::load();
         let (was_idle, was_all) = core::mem::replace(&mut self.load, (idle, all));

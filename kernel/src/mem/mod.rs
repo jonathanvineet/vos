@@ -77,7 +77,7 @@ pub fn alloc_stack(size: u64) -> u64 {
 
 /// Free frames, counting pooled stacks as free: how many threads were ever alive
 /// at once depends on timing, and is not a leak.
-#[cfg(feature = "user-suite")]
+#[cfg(any(feature = "user-suite", feature = "soak"))]
 pub fn free_or_pooled() -> usize {
     frame::stats().0 + STACK_FRAMES.load(Ordering::Relaxed) as usize
 }

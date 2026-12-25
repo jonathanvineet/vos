@@ -102,6 +102,12 @@ pub fn app_handles() -> [Handle; 2] {
     }
 }
 
+/// Files and folders there are.
+#[cfg(feature = "soak")]
+pub fn count() -> usize {
+    with(|fs| Ok(fs.count())).unwrap_or(0)
+}
+
 /// Open the disk, or fall back to memory. Returns whether files will last.
 pub fn init() -> bool {
     let (fs, lasting) = match block::init().map(open) {
