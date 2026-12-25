@@ -128,6 +128,11 @@ impl Desk {
         self.plan().is_some_and(|p| p.phase == Phase::Planning)
     }
 
+    /// The AI or a step of its plan is busy, and nobody is being waited for.
+    pub(super) fn working(&self) -> bool {
+        self.plan().is_some_and(|p| matches!(p.phase, Phase::Planning | Phase::Running))
+    }
+
     /// Take in what has happened to the plan.
     pub(super) fn follow_plan(&mut self) {
         let new = ai::view();
@@ -391,12 +396,23 @@ impl Desk {
 
     pub(super) fn paint_bar(&self, p: &Painter) {
         let r = self.bar();
-        if r.and(&p.clip).is_empty() {
+        if r.shaded().and(&p.clip).is_empty() {
             return;
         }
         let focused = self.focus == Focus::Bar;
-        p.round(r, 11, VOID);
-        p.ring(r, 11, if focused { 2 } else { 1 }, SIGNAL, if focused { 200 } else { 30 });
+        self.pod(p, r);
+        if focused {
+            p.halo(r, POD, 9, 90);
+            p.ring(r, POD, 1, SIGNAL, 230);
+        }
+        if self.working() {
+            // A light that goes from side to side for as long as it works.
+            let (n, room) = (150, r.w - 2 * POD - 150);
+            let t = (time::micros() / 1000 % 2400) as i32 * 512 / 2400;
+            let t = (t - 256).abs();
+            let at = t * t * (768 - 2 * t) / 65536;
+            p.glint(rect(r.x + POD + room * at / 256, r.bottom() - 2, n, 2), 256);
+        }
         let ready = self.ai.as_ref().is_some_and(|v| v.service == Service::Ready);
         let plan = self.plan();
         let step = plan.and_then(|p| p.rows.get(p.at)).map_or("", |r| r.title.as_str());

@@ -646,7 +646,7 @@ fn processes() -> Test {
     ensure!(ask(0xffff_ffff_8000_0000, 9) == -(Error::BadAddress as i64));
     ensure!(ask(u64::MAX - 8, u64::MAX) == -(Error::BadAddress as i64));
     let info = sys::system(look).map_err(|_| "system")?;
-    ensure!(info.idle <= info.ticks && info.memory_free < info.memory);
+    ensure!(info.idle <= info.time && info.memory_free < info.memory);
 
     // Only apps can be opened this way.
     ensure!(sys::launch(DESKTOP, "helper", "") == Err(Error::NotFound));

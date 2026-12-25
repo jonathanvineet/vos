@@ -2,32 +2,33 @@
 
 `VISION.md` owns the identity; this turns it into numbers for a 1280x800
 desktop. Coordinates are pixels from the top left, `x,y wxh`. It should feel like
-macOS in graphite: calm, exact, and out of the way.
+an instrument from some years ahead, used by macOS's hands: black glass, thin lines of
+light, calm, exact, and out of the way.
 
 ## Principles
 
-1. **Graphite is the material, light is the signal.** The brightest thing on
+1. **Black glass is the material, light is the signal.** The brightest thing on
    screen is the thing that needs the user. If two things are, one is wrong.
 2. **Depth is real.** What floats has round corners, a hairline edge and a soft
    shadow. Nothing else does.
 3. **Nothing jumps.** What appears, moves or goes shows where from and where to,
    at 60 frames a second.
-4. **Plain symbols, plain words.** The Files icon is a folder. No toys, no jokes.
-   The emblem is the only ornament.
+4. **Lines, not boxes.** Icons are drawn in thin lines of light. A hairline and a lit
+   upper edge make a surface; no bevels, no filled tiles, no toys.
 5. **Nothing pretends.** No fake progress, no invented numbers. Unknown is `-`.
 
 ## Palette
 
 | Name | Hex | Use |
 |---|---|---|
-| `VOID` | 0D0D0D | input fields, dividers, text on light |
-| `COAL` | 1E1E1E | window and panel body |
-| `SLATE` | 2A2A2A | focused title bar, sidebars, cards, the shelf |
-| `IRON` | 3C3C3C | buttons, hover, selection in an unfocused window |
-| `STEEL` | 4E4E4E | selected row, pressed look; never text |
-| `FOG` | 9E9E9E | secondary text |
-| `ICE` | E2E2E2 | primary text, the button that Enter means |
-| `SIGNAL` | FCFCFC | titles in panels, needs-you |
+| `VOID` | 050505 | input fields, dividers, text on light |
+| `COAL` | 0E0E0E | window and panel body |
+| `SLATE` | 171717 | focused title bar, sidebars, cards, the shelf |
+| `IRON` | 262626 | buttons, hover, selection in an unfocused window |
+| `STEEL` | 3A3A3A | selected row, pressed look; never text |
+| `FOG` | 989898 | secondary text |
+| `ICE` | E0E0E0 | primary text, the button that Enter means |
+| `SIGNAL` | FFFFFF | titles in panels, needs-you |
 
 No other greys in the UI. Text needs a contrast of 4.5: no `FOG` on `IRON` or
 `STEEL` (use `ICE` or `SIGNAL`), and no `STEEL` text. There is no colour to lean
@@ -63,19 +64,26 @@ user's own words.
 
 Grid of 4. Inner padding 12 for windows, 18 to 20 for panels and dialogs. Gap 8 to
 10 between related controls, 16 between groups. List rows 24, plan rows 32, buttons
-28 to 30. Corners: windows 10, panels 14, shelf 18, buttons 7, selected rows 6.
+28 to 30. Corners: windows 10, panels 14, the shelf's pods 25, buttons 7, selected rows 6.
 
 ## Screen
 
 | Region | Rect | Notes |
 |---|---|---|
-| Menu bar | 0,0 1280x28 | `VOID`, 60% |
+| Menu bar | 0,0 1280x28 | `VOID`, 50%, a line of light below |
 | Work area | 0,28 1280x700 | windows live here |
-| Shelf | 140,734 1000x58 | floats; `SLATE`, 84% |
+| Shelf | 140,734 1000x58 | three pods of `VOID`, 74%, each 50 high |
 
-**Ground.** Graphite with one soft light above the middle and the emblem in front
-of it, black satin metal lit from above. `art::ground` draws it once. The splash
-shows the same picture, so the desktop simply appears on top of it.
+**Ground.** Nearly black, with one soft light, a grid of fine points every 32 px, and
+the emblem in black metal within an instrument ring. `art::ground` draws it once. The
+splash shows the same picture, so the desktop simply appears on top of it.
+
+**Motes.** Up to 56 points of light drift over the ground (`desktop/motes.rs`). They
+give way to the pointer, and while the AI plans they stream to where it works. They
+are in the ground's own picture, so only their few pixels are copied, never the
+screen. They keep a budget of 1.5 ms a frame and become fewer above it. There are none
+where the ground is covered, and none after 30 s without a key or the mouse: at rest
+the desktop sleeps.
 
 **Menu bar.** Left: the small emblem, then the focused app's name in Strong. Right:
 the AI state, then the clock. The AI slot names the backend really answering:
@@ -84,9 +92,10 @@ the AI state, then the clock. The AI slot names the backend really answering:
 
 **Shelf.** 44 px icons, pitch 50, from its left edge: launcher, Files, Terminal,
 Editor, System monitor, open windows. Then the intent bar, then notifications.
-Nothing on it ever changes place. A 4 px dot under an app means it has a window.
+Nothing on it ever changes place. Apps, bar and bell are a pod each. A line of light
+under an app means it has a window, a wider one that it is in front.
 Pressing an app opens it, brings its window forward, goes through its windows, or
-puts its only one away. Pointing lifts the icon 2 px and shows its name. Unread
+puts its only one away. Pointing lights the icon up and shows its name. Unread
 notifications are counted on the bell.
 
 ## Windows
@@ -95,15 +104,16 @@ notifications are counted on the bell.
 |---|---|---|
 | Title bar, 28 px | `SLATE` | `COAL` |
 | Title, Strong, centred | `ICE` | `FOG` |
-| Controls | `ICE`, `FOG`, `FOG` | `STEEL` |
+| Controls, rings | `ICE` with a dot, `FOG`, `FOG` | `STEEL` |
+| Edge | hairline, lit along the top | fainter hairline |
 | Shadow | 26 px soft, 8 px lower | the same, weaker |
 
 Title: `App - document`; a leading `*` means unsaved. Minimum 320x200. New
 windows open at 56,64 and step 32,32, wrapping inside the work area. At least 64
 px of title bar must stay on screen.
 
-**Controls** are 12 px discs at the left, pitch 20: close, minimise, maximise.
-Pointing at any of them shows the symbol on all three. Closing with unsaved work
+**Controls** are 12 px rings at the left, pitch 20: close, minimise, maximise.
+Pointing at any of them fills all three and shows their symbols. Closing with unsaved work
 asks first.
 
 **Moving and sizing.** Drag the title bar; resize within 6 px of an edge. The window
@@ -134,8 +144,9 @@ Buttons are labelled with the verb and its object: "Delete 3 files", never "OK".
 
 The main way to use VOS, so it is always visible and never covered.
 
-On the shelf, 458,743 616x40, `VOID`, corners 11. Placeholder "Tell VOS what you
-want done" in Input, `FOG`. **Focused:** a 2 px light edge and a caret. The
+The middle pod of the shelf, 460,738 620x50. Placeholder "Tell VOS what you
+want done" in Input, `FOG`. **Focused:** a bright edge that
+glows, and a caret. While it plans or runs, a light goes along its lower edge. The
 placeholder stays until the first character.
 
 The mark at its left is the status light, and each state also has words:
@@ -201,7 +212,8 @@ the safe choice.
 ## Launcher
 
 Comes up from the shelf, 648 wide: a search field, focused on open, then the apps
-five to a row, 64 px icons with the name below. The selected one is on `IRON`.
+five to a row, 64 px icons with the name below. The selected one is
+lit from behind.
 Show only apps that exist.
 
 ## Apps
@@ -268,6 +280,7 @@ and never stretches anything. Each motion logs how many frames it had.
 | Window is put away | shrinks into its icon | 260 ms |
 | Window fills the screen or goes back | its edges travel | 200 ms |
 | Plan panel, launcher | rises 16 px, out of nothing | 170 ms |
+| The emblem at the start | 420 points of light come together | 900 ms |
 | Splash to desktop | cross-fade, only the rows that differ | 420 ms |
 
 Ease out: `1 - (1 - t)^3`. Windows larger than 520,000 pixels only fade.
@@ -300,8 +313,8 @@ panel, notifications, dialog, cursor.
 ## Pictures
 
 `tools/gen_art.py` draws the type, the icons and the emblem into `kernel/art/`, and
-leaves a sheet to look at in `build/art.png`. An icon is a graphite tile with corners
-like macOS and one white symbol, at 20, 32, 44, 64, 96 and 128 px.
+leaves a sheet to look at in `build/art.png`. An icon is one symbol in thin glowing
+lines, from 64 px on within a dark lens with a fine ring, at 20, 32, 44, 64, 96 and 128 px.
 
 Batman names and emblems belong to DC. The emblem comes only from `tools/emblem.rs`,
 so a public release can swap it and run the generator again.

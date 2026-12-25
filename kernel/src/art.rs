@@ -1,4 +1,5 @@
-//! The desktop's ground: graphite, one soft light, and the emblem in front of it.
+//! The desktop's ground: nearly black, one soft light, a grid of fine points, and
+//! the emblem within its instrument ring.
 
 use crate::canvas::{bg, blend, Canvas};
 use crate::mathx::exp_neg;
@@ -6,8 +7,10 @@ use crate::sprite;
 use crate::theme;
 
 /// The darkest the ground gets, at the bottom corners, and what the light adds.
-const FLOOR: i64 = 15;
-const LIGHT: f32 = 50.0;
+const FLOOR: i64 = 5;
+const LIGHT: f32 = 32.0;
+/// Pixels between the points of the grid.
+const GRID: i64 = 32;
 /// How far down the screen the emblem's middle is, and the light's, in 80ths.
 pub const EMBLEM_Y: usize = 33;
 const LIGHT_Y: i64 = 25;
@@ -44,7 +47,21 @@ pub fn ground(c: &Canvas) {
             };
             // A random fraction of a level, so that it does not show as rings.
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let point = (dx % GRID == 0 && (y - h * EMBLEM_Y as i64 / 80) % GRID == 0) as i64;
+            let lit = lit + point * (3 * 256 + lit * 3 / 4);
             *out = theme::grey(((FLOOR * 256 + lit + (seed >> 24) as i64) >> 8) as u32);
+        }
+    }
+
+    let (n, _, ring) = sprite::ring();
+    let (n, cx, cy) = (n as i64, w / 2, h * EMBLEM_Y as i64 / 80);
+    for y in (cy - n).max(0)..(cy + n).min(h) {
+        for x in (cx - n).max(0)..(cx + n).min(w) {
+            // The first pixel on either side of the middle is number 0.
+            let from = |d: i64| if d < 0 { -d - 1 } else { d };
+            let add = ring[(from(y - cy) * n + from(x - cx)) as usize] as u32;
+            let p = &mut buf[(y * w + x) as usize];
+            *p = theme::grey(((*p & 0xff) + add).min(255));
         }
     }
 
@@ -59,7 +76,7 @@ pub fn ground(c: &Canvas) {
 }
 
 /// The emblem's top left corner.
-fn emblem_at(c: &Canvas) -> (i64, i64) {
+pub fn emblem_at(c: &Canvas) -> (i64, i64) {
     let e = sprite::emblem();
     ((c.w as i64 - e.w as i64) / 2, (c.h * EMBLEM_Y / 80) as i64 - e.h as i64 / 2)
 }

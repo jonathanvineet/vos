@@ -180,8 +180,9 @@ application.
 
 ## Visual Identity
 
-VOS wears a **Gotham** aesthetic with the calm of macOS: graphite grounds, neutral
-greys, the bat emblem in black satin metal, and a single soft light behind it. The frame holds one object. Earlier
+VOS wears a **Gotham** aesthetic, some years ahead and with the calm of macOS: black
+glass, thin lines of light, the bat emblem in black metal within an instrument ring,
+and motes of light that drift, and stream to the AI while it works. The frame holds one object. Earlier
 cuts had a city skyline and a projector beam along the bottom; both competed
 with the emblem and were cut.
 
@@ -191,20 +192,20 @@ against it here: a Bat-signal is a carbon-arc lamp throwing white light, and a
 searchlight with a colour temperature would be a different object. Black, grey,
 white; contrast does the work that colour usually would.
 
-    VOID   #0D0D0D   fields
-    COAL   #1E1E1E   windows
-    SLATE  #2A2A2A   title bars, the shelf
-    IRON   #3C3C3C   buttons
-    STEEL  #4E4E4E   selection
-    FOG    #9E9E9E   secondary text
-    ICE    #E2E2E2   primary text
-    SIGNAL #FCFCFC   highlight, the light itself
+    VOID   #050505   fields, floating glass
+    COAL   #0E0E0E   windows
+    SLATE  #171717   title bars, cards
+    IRON   #262626   buttons
+    STEEL  #3A3A3A   selection
+    FOG    #989898   secondary text
+    ICE    #E0E0E0   primary text
+    SIGNAL #FFFFFF   highlight, the light itself
 
 The emblem is traced from reference artwork rather than drawn by hand; see
 `tools/gen_emblem.py`.
 
 Type is Inter, and JetBrains Mono for whatever is exact: code, paths, the terminal.
-Hierarchy comes from size and weight. Icons are plain white symbols on graphite;
+Hierarchy comes from size and weight. Icons are thin lines of light;
 nothing in the interface may look like a toy. Everything that moves does so at 60
 frames a second. `docs/UI.md` has the numbers.
 

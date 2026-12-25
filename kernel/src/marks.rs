@@ -261,7 +261,7 @@ fn bake_cursor(cursor: Cursor) -> Baked {
 
 // ---------------------------------------------------------------------------
 
-const RADII: usize = vos_abi::ui::MAX_RADIUS as usize + 1;
+const RADII: usize = 36;
 
 /// The top left quarter of a disc of radius `r`.
 fn bake_corner(r: usize) -> Mask {

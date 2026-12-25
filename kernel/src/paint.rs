@@ -220,6 +220,38 @@ impl Painter {
         }
     }
 
+    /// Light that spreads outwards from the edge of `r`.
+    pub fn halo(&self, r: Rect, radius: i32, reach: i32, a: u32) {
+        for i in 1..=reach {
+            let left = (reach + 1 - i) as u32;
+            let n = (reach + 1) as u32;
+            self.ring(r.inset(-i), radius + i, 1, ui::SIGNAL, a * left * left / (n * n));
+        }
+    }
+
+    /// A round light about `x`, `y`.
+    pub fn glow(&self, x: i32, y: i32, reach: i32, a: u32) {
+        let full = reach * reach;
+        let r = rect(x - reach, y - reach, 2 * reach, 2 * reach).and(&self.clip);
+        for v in r.y..r.bottom() {
+            for u in r.x..r.right() {
+                let near = (full - (u - x) * (u - x) - (v - y) * (v - y)).max(0) as u32 * 256 / full as u32;
+                self.dot(u, v, 255, near * near / 256 * a >> 8);
+            }
+        }
+    }
+
+    /// A fine line of light, brightest in its middle and gone at its ends.
+    pub fn glint(&self, r: Rect, a: u32) {
+        let half = (r.w / 2).max(1);
+        for y in self.rows(r) {
+            for x in r.x.max(self.clip.x)..r.right().min(self.clip.right()) {
+                let off = (x - r.x - half).abs().min(half) * 256 / half;
+                self.dot(x, y, 255, (65536 - off * off) as u32 / 256 * a >> 8);
+            }
+        }
+    }
+
     /// The soft shadow of something with round corners, `a` of 256 strong.
     /// Nothing is drawn where it would be covered anyway.
     pub fn shadow(&self, r: Rect, radius: i32, a: u32) {

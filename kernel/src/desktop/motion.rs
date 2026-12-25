@@ -57,6 +57,11 @@ impl Desk {
         self.motion.is_some() || self.drag.as_ref().is_some_and(|d| d.start.is_some())
     }
 
+    /// Where something is moving, apart from windows that are where they say.
+    pub(super) fn motion_rect(&self) -> Option<Rect> {
+        self.motion.as_ref().map(|m| m.now.or(&m.to))
+    }
+
     pub(super) fn count_frame(&mut self, took: u64) {
         if let Some(m) = &mut self.motion {
             m.frames = (m.frames.0 + 1, m.frames.1.max(took), m.frames.2 + took);
@@ -222,6 +227,7 @@ impl Desk {
     fn paint_picture(&self, p: &Painter, to: Rect, round: i32, a: u32) {
         p.shadow(to, round, 150 * a >> 8);
         p.lift(self.source, to, round, a);
+        lit_edge(p, to, round, a);
     }
 
     /// Draw window `w` if it is on its way somewhere. False if it is not.

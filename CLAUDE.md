@@ -41,6 +41,7 @@ kernel/src/
   desktop.rs   window management, dock, launcher, dialogs, pointer
   desktop/plan.rs    the intent bar and the plan panel
   desktop/motion.rs  windows and panels that move, at 60 frames a second
+  desktop/motes.rs   points of light on the ground, and their budget
   ai.rs        checks, asks about, runs and logs what the AI service suggests
   paint.rs     clipped drawing, shadows, text, damage, the pointer overlay
   sprite.rs    icons and the emblem, drawn ahead of time
@@ -148,6 +149,8 @@ exhaustion. The pilot plan and design decisions are in `docs/DESIGN.md`.
   once into `canvas::layer` and only copy it after that. Per-pixel work is integer,
   two pixels at a time (`canvas::mix_row`). Floats are for things drawn once. Every
   motion logs its frames: look at them after a change.
+- **Nothing may move for its own sake for ever.** The desktop must be able to sleep:
+  motes keep a budget and end when nobody is there.
 - **Every pixel is grey.** Blending reads one channel and writes all three.
 - **Type is proportional.** Measure with `ui::measure`; only `MONO` has cells. What the
   user is asked to allow is shown in `MONO`, where every character looks different.

@@ -269,8 +269,8 @@ impl ProcessInfo {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemInfo {
-    /// Timer ticks so far, and those that found nothing to do.
-    pub ticks: u64,
+    /// Microseconds since the start, and those with nothing to do.
+    pub time: u64,
     pub idle: u64,
     /// Bytes.
     pub memory: u64,

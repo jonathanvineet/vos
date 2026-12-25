@@ -2,6 +2,7 @@
 
 static ICONS_DATA: &[u8] = include_bytes!("../art/icons.bin");
 static EMBLEM: &[u8] = include_bytes!("../art/emblem.bin");
+static RING: &[u8] = include_bytes!("../art/ring.bin");
 static MARK: &[u8] = include_bytes!("../art/mark.bin");
 
 /// Grey and straight (not premultiplied) alpha, `w * h` of each.
@@ -78,6 +79,11 @@ fn sized(d: &'static [u8]) -> (usize, usize, &'static [u8]) {
 pub fn emblem() -> Sprite {
     let (w, h, d) = sized(EMBLEM);
     Sprite { w, h, grey: &d[..w * h], alpha: &d[w * h..] }
+}
+
+/// The instrument round the emblem: the lower right quarter of the light it adds.
+pub fn ring() -> (usize, usize, &'static [u8]) {
+    sized(RING)
 }
 
 /// The small flat one, coverage only.

@@ -96,9 +96,8 @@ struct Sched {
     current: usize,
     generation: u64,
     free_stacks: Vec<u64>,
-    /// Timer ticks that found the machine idle, out of all ticks so far.
+    /// Microseconds with nothing to do.
     idle: u64,
-    ticks: u64,
     /// When the current thread got the CPU, and the time the kernel's own
     /// threads have used, in microseconds.
     since: u64,
@@ -112,7 +111,6 @@ static SCHED: Lock<Sched> = Lock::new(Sched {
     generation: 0,
     free_stacks: Vec::new(),
     idle: 0,
-    ticks: 0,
     since: 0,
     kernel: 0,
     running: false,
@@ -320,7 +318,7 @@ fn reschedule() {
         match &was.process {
             Some(p) => drop(p.cpu.fetch_add(used, Ordering::Relaxed)),
             None if was.priority != IDLE => s.kernel += used,
-            None => {}
+            None => s.idle += used,
         }
         unsafe {
             // Interrupts are masked and the kernel uses none of these registers,
@@ -366,7 +364,6 @@ pub fn tick() {
         let best = s.best();
         let cur = s.current();
         cur.slice = cur.slice.saturating_sub(1);
-        let idle = cur.priority == IDLE;
         let go = match best {
             Some((_, level)) => {
                 let mine = cur.priority as u64;
@@ -374,8 +371,6 @@ pub fn tick() {
             }
             None => false,
         };
-        s.ticks += 1;
-        s.idle += idle as u64;
         go
     };
     if switch_now {
@@ -383,10 +378,14 @@ pub fn tick() {
     }
 }
 
-/// (idle, all) timer ticks so far.
+/// Microseconds so far with nothing to do, and all of them. Counting timer ticks
+/// instead would miss whatever wakes with a tick and is done before the next.
 pub fn load() -> (u64, u64) {
-    let s = SCHED.lock();
-    (s.idle, s.ticks)
+    let mut s = SCHED.lock();
+    let now = time::micros();
+    let since = s.since;
+    let idling = if s.current().priority == IDLE { now - since } else { 0 };
+    (s.idle + idling, now)
 }
 
 /// Microseconds the kernel's own threads have run for.

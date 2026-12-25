@@ -210,10 +210,10 @@ fn run(p: &Process, n: u64, [a, b, c, d, e]: [u64; 5]) -> Result<u64, Error> {
         }
         call::SYSTEM => {
             find_system(p, a, right::READ)?;
-            let (idle, ticks) = sched::load();
+            let (idle, time) = sched::load();
             let (free, total) = mem::frame::stats();
             let info = SystemInfo {
-                ticks,
+                time,
                 idle,
                 memory: total as u64 * mem::PAGE,
                 memory_free: free as u64 * mem::PAGE,

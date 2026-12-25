@@ -24,9 +24,11 @@ use alloc::vec::Vec;
 use vos_abi::ui::*;
 use vos_abi::{Error, STATUS_FAULT, STATUS_KILLED};
 
+mod motes;
 mod motion;
 mod plan;
 
+use motes::Motes;
 use motion::{Motion, Picture};
 
 const BAR: i32 = 28;
@@ -41,10 +43,10 @@ const DOUBLE_CLICK_US: u64 = 400_000;
 const NOTE_US: u64 = 6_000_000;
 const MAX_NOTES: usize = 32;
 const MAX_INTENT: usize = 300;
-/// Corners of windows, of panels, and of the shelf.
+/// Corners of windows, of panels, and of what floats at the bottom.
 const ROUND: i32 = 10;
 const PANEL: i32 = 14;
-const SHELF: i32 = 18;
+const POD: i32 = 25;
 /// Apps in a row of the launcher.
 const COLUMNS: usize = 5;
 /// How long a new window may take to say what is in it before it shows anyway.
@@ -226,6 +228,7 @@ struct Desk {
     launcher: Option<Launcher>,
     switcher: Option<Switcher>,
     motion: Option<Motion>,
+    motes: Motes,
     /// What the layer shows, where in it, and whether that is out of date.
     apart: Option<Picture>,
     source: Rect,
@@ -292,6 +295,7 @@ pub fn run(fb: &Framebuffer, c: &Canvas, view: &View) -> ! {
         let begin = time::micros();
         let was = d.pointer.area();
         while let Some(e) = input::next() {
+            d.motes.touched = begin;
             #[cfg(feature = "input-log")]
             log!("event: {:?}", e);
             match e {
@@ -316,6 +320,12 @@ pub fn run(fb: &Framebuffer, c: &Canvas, view: &View) -> ! {
         d.expire_notes(begin);
         d.move_on();
         d.choose_pointer();
+        if d.working() {
+            d.damage.add(d.bar());
+        }
+        let mut light = time::micros();
+        let motes = d.drift(begin);
+        light = time::micros() - light;
 
         let size = (w, h);
         for r in d.damage.take() {
@@ -325,6 +335,15 @@ pub fn run(fb: &Framebuffer, c: &Canvas, view: &View) -> ! {
             }
             d.paint(&Painter::new(w, r));
             paint::present(fb, view, size, r, &d.pointer);
+        }
+        if !motes.is_empty() {
+            let from = time::micros();
+            for (r, over) in motes {
+                let p = Painter::new(w, r);
+                if over { d.paint(&p) } else { p.ground() }
+                paint::present(fb, view, size, r, &d.pointer);
+            }
+            d.motes_took(light + time::micros() - from);
         }
         let is = d.pointer.area();
         if was != is {
@@ -347,7 +366,11 @@ pub fn run(fb: &Framebuffer, c: &Canvas, view: &View) -> ! {
         } else {
             // Leave the machine to others for at least as long as this took.
             sched::sleep_us((FRAME_US / 2).max(took));
-            sched::park_until(next_second.min(next_blink).min(d.next_note()).min(d.next_blank()));
+            let mut until = next_second.min(next_blink).min(d.next_note()).min(d.next_blank()).min(d.motes.next());
+            if d.working() {
+                until = until.min(begin + FRAME_US);
+            }
+            sched::park_until(until);
             due = time::micros();
         }
     }
@@ -370,6 +393,7 @@ impl Desk {
             launcher: None,
             switcher: None,
             motion: None,
+            motes: Motes::new(),
             apart: None,
             source: Rect::default(),
             redraw: false,
@@ -411,7 +435,13 @@ impl Desk {
     /// Where the user says what they want.
     fn bar(&self) -> Rect {
         let s = self.shelf();
-        rect(s.x + 318, s.y + 9, s.w - 318 - 66, 40)
+        rect(s.x + 320, s.y + 4, s.w - 320 - 60, 50)
+    }
+
+    /// What the tiles stand on: apps, and notifications.
+    fn pods(&self) -> [Rect; 2] {
+        let s = self.shelf();
+        [rect(s.x, s.y + 4, 310, 50), rect(s.right() - 50, s.y + 4, 50, 50)]
     }
 
     fn tiles(&self) -> Vec<(Tile, Rect)> {
@@ -424,7 +454,7 @@ impl Desk {
             }
         }
         list.push((Tile::Windows, at(list.len())));
-        list.push((Tile::Notes, rect(s.right() - 53, s.y + 7, 44, 44)));
+        list.push((Tile::Notes, rect(s.right() - 47, s.y + 7, 44, 44)));
         list
     }
 
@@ -1503,7 +1533,18 @@ impl Desk {
             p.shadow(r, PANEL, 150);
             p.round(r, PANEL, COAL);
         }
-        p.ring(r, PANEL, 1, SIGNAL, 34);
+        p.ring(r, PANEL, 1, SIGNAL, 40);
+        if !p.apart {
+            lit_edge(p, r, PANEL, 256);
+        }
+    }
+
+    /// Dark glass that floats at the bottom of the screen.
+    fn pod(&self, p: &Painter, r: Rect) {
+        p.shadow(r, POD, 130);
+        p.glass(r, POD, VOID, 190);
+        p.ring(r, POD, 1, SIGNAL, 46);
+        lit_edge(p, r, POD, 256);
     }
 
     fn icon(&self, p: &Painter, icon: Icon, size: i32, x: i32, y: i32) {
@@ -1542,8 +1583,14 @@ impl Desk {
                 (None, true) => [ICE, FOG, FOG][i],
                 (None, false) => STEEL,
             };
-            p.round(rect(cx - 6, cy - 6, 12, 12), 6, c);
-            if on.is_some() {
+            let disc = rect(cx - 6, cy - 6, 12, 12);
+            if on.is_none() {
+                p.ring(disc, 6, 1, c, 256);
+                if i == 0 && focused {
+                    p.round(rect(cx - 2, cy - 2, 4, 4), 2, SIGNAL);
+                }
+            } else {
+                p.round(disc, 6, c);
                 self.mark(p, m, cx, cy, VOID);
             }
         }
@@ -1556,7 +1603,10 @@ impl Desk {
         if let Some(under) = corners {
             p.cut_corners(r, ROUND, &under);
         }
-        p.ring(r, ROUND, 1, SIGNAL, if focused { 44 } else { 26 });
+        p.ring(r, ROUND, 1, SIGNAL, if focused { 58 } else { 28 });
+        if !p.apart && focused {
+            lit_edge(p, r, ROUND, 256);
+        }
     }
 
     fn paint_scene(&self, p: &Painter, s: &Scene, body: Rect) {
@@ -1589,7 +1639,8 @@ impl Desk {
         if r.and(&p.clip).is_empty() {
             return;
         }
-        p.glass(r, 0, VOID, 150);
+        p.glass(r, 0, VOID, 130);
+        p.glint(rect(0, BAR - 1, self.w, 1), 60);
         let line = |x, w| rect(x, 0, w, BAR);
         p.emblem(16, BAR / 2, SIGNAL);
         let app = match self.top() {
@@ -1610,10 +1661,8 @@ impl Desk {
 
     fn paint_dock(&self, p: &Painter) {
         let s = self.shelf();
-        if !s.shaded().and(&p.clip).is_empty() {
-            p.shadow(s, SHELF, 110);
-            p.glass(s, SHELF, SLATE, 214);
-            p.ring(s, SHELF, 1, SIGNAL, 36);
+        for r in self.pods() {
+            self.pod(p, r);
         }
         for (i, (tile, r)) in self.tiles().into_iter().enumerate() {
             let hover = self.hover == Some(Hover::Tile(i));
@@ -1629,30 +1678,37 @@ impl Desk {
             if (hover || ringed) && !shown {
                 let w = width(BODY, name.as_bytes()) + 24;
                 let x = (r.x + 22 - w / 2).clamp(4, self.w - w - 4);
-                let tip = rect(x, s.y - 36, w, 28);
-                p.shadow(tip, 8, 90);
-                p.round(tip, 8, IRON);
+                let tip = rect(x, s.y - 34, w, 28);
+                p.shadow(tip, 14, 90);
+                p.glass(tip, 14, VOID, 220);
+                p.ring(tip, 14, 1, SIGNAL, 60);
                 p.label(BODY, name.as_bytes(), tip, CENTRE, SIGNAL);
             }
             if r.inset(-6).and(&p.clip).is_empty() {
                 continue;
             }
-            self.icon(p, icon, 44, r.x, r.y - if hover { 2 } else { 0 });
+            if hover || shown {
+                p.glow(r.x + 22, r.y + 22, 22, 70);
+            }
+            self.icon(p, icon, 44, r.x, r.y);
             let open = match tile {
                 Tile::App(a) => !self.windows_of(a).is_empty(),
                 Tile::Windows => !self.wins.is_empty(),
                 _ => false,
             };
             if open {
-                p.round(rect(r.x + 20, r.bottom() + 1, 4, 4), 2, ICE);
+                // A light under it, wider for the one in front.
+                let front = matches!(tile, Tile::App(a) if self.top().is_some_and(|t| self.wins[t].window.app == APPS[a].program));
+                let n = if front { 26 } else { 12 };
+                p.glint(rect(r.x + 22 - n / 2, r.bottom() - 2, n, 2), 256);
             }
             if tile == Tile::Notes && self.unread > 0 {
-                let badge = rect(r.right() - 14, r.y - 3, 18, 18);
+                let badge = rect(r.right() - 17, r.y - 1, 18, 18);
                 p.round(badge, 9, SIGNAL);
                 p.label(LABEL, format!("{}", self.unread.min(9)).as_bytes(), badge, CENTRE, VOID);
             }
             if ringed {
-                p.ring(r.inset(-3), 13, 2, SIGNAL, 256);
+                p.ring(r.inset(1), 21, 2, SIGNAL, 256);
             }
         }
     }
@@ -1664,8 +1720,9 @@ impl Desk {
         }
         self.panel(p, r);
         let s = self.launcher_search();
-        p.round(s, 9, VOID);
-        let line = rect(s.x + 14, s.y, s.w - 28, s.h);
+        p.round(s, 20, VOID);
+        p.ring(s, 20, 1, SIGNAL, 70);
+        let line = rect(s.x + 20, s.y, s.w - 40, s.h);
         if l.search.is_empty() {
             p.label(INPUT, b"Search apps", line, LEFT, FOG);
         } else {
@@ -1682,7 +1739,9 @@ impl Desk {
             let a = &APPS[app];
             let t = self.launcher_tile(i);
             if i == l.selected {
-                p.round(t.inset(3), 12, IRON);
+                p.round(t.inset(3), 12, SLATE);
+                p.ring(t.inset(3), 12, 1, SIGNAL, 90);
+                p.glow(t.x + 62, t.y + 48, 56, 50);
             } else if self.hover == Some(Hover::App(i)) {
                 p.round(t.inset(3), 12, SLATE);
             }
@@ -1752,6 +1811,9 @@ impl Desk {
             (false, false) => (IRON, ICE),
         };
         p.round(r, 7, body);
+        if !focused {
+            p.ring(r, 7, 1, SIGNAL, 40);
+        }
         p.label(if focused { STRONG } else { BODY }, text.as_bytes(), r, CENTRE, c);
     }
 
@@ -1771,6 +1833,12 @@ impl Desk {
             self.button(p, self.crash_button(i), text, c.button == i, self.hover == Some(Hover::Button(i)));
         }
     }
+}
+
+/// The light from above catches the upper edge of whatever is made of glass.
+fn lit_edge(p: &Painter, r: Rect, radius: i32, a: u32) {
+    let n = (r.w / 8).max(radius * 3 / 4);
+    p.glint(rect(r.x + n, r.y, r.w - 2 * n, 1), 170 * a >> 8);
 }
 
 /// Move or size `r` by a distance, never below the smallest size.

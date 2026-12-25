@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Draw everything VOS shows that is not computed while it runs: type, icons and
-the emblem. Writes kernel/art/*.bin and abi/src/advance.rs.
+"""Draw everything VOS shows that is not computed while it runs: type, icons,
+the emblem and the ring round it. Writes kernel/art/*.bin and abi/src/advance.rs.
 
   python3 tools/gen_art.py            needs Pillow and numpy
 
@@ -110,92 +110,98 @@ def outline():
         float(re.search(r"ASPECT: f32 = ([\d.]+)", text).group(1))
 
 
-def squircle(n):
-    """Coverage of a tile with corners like those of a macOS icon."""
-    t = (np.arange(n) + 0.5) / n * 2 - 1
-    x, y = np.meshgrid(np.abs(t), np.abs(t))
-    return (x ** 5 + y ** 5 <= 0.94 ** 5)
-
-
-def glyph(name, n):
-    """The white symbol of an icon, on an n x n field."""
+def glyph(name, n, scale, stroke):
+    """The symbol of an icon in thin lines, on an n x n field. Coordinates go to 100."""
     m = Image.new("L", (n, n), 0)
     d = ImageDraw.Draw(m)
-    u = n / 100
-    p = lambda *v: [(v[i] * u, v[i + 1] * u) for i in range(0, len(v), 2)]
-    w = int(6 * u)
+    at = lambda v: (50 + (v - 50) * scale) * n / 100
+    p = lambda *v: [(at(v[i]), at(v[i + 1])) for i in range(0, len(v), 2)]
 
-    def line(*v, width=w):
+    def line(*v, close=False, fill=255, width=stroke):
         pts = p(*v)
-        d.line(pts, fill=255, width=width, joint="curve")
+        pts += pts[:1] if close else []
+        d.line(pts, fill=fill, width=round(width))
         for x, y in pts:
             r = width / 2
-            d.ellipse([x - r, y - r, x + r, y + r], fill=255)
+            d.ellipse([x - r, y - r, x + r, y + r], fill=fill)
 
-    def box(x0, y0, x1, y1, r, fill=255):
-        d.rounded_rectangle([x0 * u, y0 * u, x1 * u, y1 * u], r * u, fill=fill)
+    def arc(cx, cy, r, a, b):
+        t = np.radians(np.linspace(a, b, 40))
+        return [c for q in t for c in (cx + r * np.cos(q), cy + r * np.sin(q))]
+
+    def box(x0, y0, x1, y1, r):
+        line(*arc(x0 + r, y0 + r, r, 180, 270), *arc(x1 - r, y0 + r, r, 270, 360),
+             *arc(x1 - r, y1 - r, r, 0, 90), *arc(x0 + r, y1 - r, r, 90, 180), close=True)
 
     if name == "emblem":
         pts, aspect = outline()
         wide = 66
-        d.polygon([((50 - wide / 2 + x * wide) * u, (50 - wide / aspect / 2 + y * wide / aspect) * u) for x, y in pts], fill=255)
+        d.polygon([(at(50 - wide / 2 + x * wide), at(50 - wide / aspect / 2 + y * wide / aspect)) for x, y in pts], fill=255)
     elif name == "shield":
-        d.polygon(p(50, 22, 74, 31, 74, 50, 70, 62, 62, 71, 50, 78, 38, 71, 30, 62, 26, 50, 26, 31), fill=255)
-        d.line(p(40, 50, 48, 58, 61, 42), fill=0, width=w, joint="curve")
+        line(50, 21, 75, 30, 75, 50, 70, 63, 62, 72, 50, 79, 38, 72, 30, 63, 25, 50, 25, 30, close=True)
+        line(39, 50, 47, 58, 62, 41)
     elif name == "editor":
-        box(29, 22, 71, 78, 6)
-        for y, x in ((37, 61), (48, 61), (59, 51)):
-            d.line(p(39, y, x, y), fill=0, width=int(4.5 * u))
+        line(29, 22, 58, 22, 71, 35, 71, 78, 29, 78, close=True)
+        line(40, 48, 60, 48)
+        line(40, 61, 54, 61)
     elif name == "bell":
-        d.pieslice([32 * u, 25 * u, 68 * u, 61 * u], 180, 360, fill=255)
-        d.polygon(p(32, 43, 68, 43, 69, 56, 75, 66, 25, 66, 31, 56), fill=255)
-        d.pieslice([42 * u, 62 * u, 58 * u, 78 * u], 0, 180, fill=255)
-        d.rectangle([20 * u, 66 * u, 80 * u, 69 * u], fill=0)
+        line(25, 67, 33, 57, *arc(50, 42, 17, 180, 360), 67, 57, 75, 67, close=True)
+        line(*arc(50, 70, 7, 20, 160))
     elif name == "windows":
-        box(38, 26, 76, 56, 6)
-        box(21, 39, 65, 77, 9, fill=0)
-        box(24, 42, 62, 74, 6)
+        box(37, 24, 78, 59, 5)
+        d.rectangle([*p(20, 38)[0], *p(65, 80)[0]], fill=0)
+        box(22, 41, 62, 76, 5)
     elif name == "apps":
-        for i in range(3):
-            for j in range(3):
-                box(26 + i * 18, 26 + j * 18, 38 + i * 18, 38 + j * 18, 3.6)
+        for x in (25, 56):
+            for y in (25, 56):
+                box(x, y, x + 19, y + 19, 4)
     elif name == "monitor":
-        line(22, 54, 35, 54, 43, 32, 55, 70, 63, 50, 78, 50)
+        line(20, 53, 34, 53, 43, 29, 56, 73, 65, 47, 69, 53, 80, 53)
     elif name == "warning":
-        d.polygon(p(50, 26, 77, 73, 23, 73), fill=255)
-        line(50, 26, 77, 73, 23, 73, 50, 26)
-        d.line(p(50, 41, 50, 57), fill=0, width=w)
-        d.ellipse([46.5 * u, 62 * u, 53.5 * u, 69 * u], fill=0)
+        line(50, 24, 79, 74, 21, 74, close=True)
+        line(50, 43, 50, 57)
+        line(50, 65.5, 50, 66)
     elif name == "terminal":
-        line(29, 35, 44, 49, 29, 63, width=int(7 * u))
-        line(52, 65, 71, 65, width=int(7 * u))
+        line(26, 32, 45, 50, 26, 68)
+        line(53, 68, 75, 68)
     elif name == "files":
-        box(22, 29, 50, 50, 6)
-        box(22, 36, 78, 73, 6)
-        d.line(p(22, 46, 78, 46), fill=0, width=int(2.5 * u))
+        line(21, 72, 21, 30, 42, 30, 50, 39, 79, 39, 79, 72, close=True)
     return np.asarray(m, np.float32) / 255
 
 
+# How large the symbol is, and how thick its lines are in pixels.
+LINES = {20: (1.5, 1.35), 32: (1.3, 1.6), 44: (0.95, 1.7), 64: (0.86, 1.8), 96: (0.8, 2.2), 128: (0.76, 2.8)}
+
+
 def icon(name, size):
-    ss = max(4, 768 // size)
+    """Lines of light. The larger ones stand on a dark lens with a fine ring."""
+    ss = max(6, 768 // size)
     n = size * ss
-    y = np.linspace(0, 1, n)[:, None] * np.ones((1, n))
-    tile = squircle(n)
-    # Graphite, lit from above, with a fine bright edge along the top.
-    grey = 88 - 46 * y
-    inner = np.asarray(Image.fromarray((tile * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(n * 0.008)), np.float32) / 255
-    grey = grey + (1 - inner) * 90 * (1 - y) ** 1.5
-    g = glyph(name, n)
-    soft = np.asarray(Image.fromarray((g * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(n * 0.02)), np.float32) / 255
-    soft = np.roll(soft, int(n * 0.015), 0)
-    grey = grey * (1 - 0.35 * soft)
-    white = 250 - 34 * y
-    grey = grey * (1 - g) + white * g
-    a = tile.astype(np.float32)
+    scale, stroke = LINES[size]
+    g = glyph(name, n, scale, stroke * ss)
     down = lambda v: v.reshape(size, ss, size, ss).mean((1, 3))
-    alpha = down(a)
-    value = np.where(alpha > 0, down(grey * a) / np.maximum(alpha, 1e-6), 0)
-    return np.clip(np.round(value), 0, 255).astype(np.uint8), np.round(alpha * 255).astype(np.uint8)
+    grey, alpha = np.zeros((size, size), np.float32), np.zeros((size, size), np.float32)
+
+    def over(value, a):
+        nonlocal grey, alpha
+        out = a + alpha * (1 - a)
+        grey = np.where(out > 0, (value * a + grey * alpha * (1 - a)) / np.maximum(out, 1e-6), 0)
+        alpha = out
+
+    if size >= 64:
+        t = (np.arange(n) + 0.5) / n * 2 - 1
+        x, y = np.meshgrid(t, t)
+        r, turn = np.hypot(x, y), np.degrees(np.arctan2(y, x)) % 90
+        px = 2 / size
+        over(20 - 12 * down(y), 0.8 * down((r < 0.9).astype(np.float32)))
+        over(255, 0.30 * down((abs(r - 0.9) < px / 2).astype(np.float32)))
+        # Two of the four quarters are brighter, as if turned towards a light.
+        lit = (abs(r - 0.9) < px * 0.8) & (abs(turn - 45) < 24) & (x * y < 0)
+        over(255, 0.75 * down(lit.astype(np.float32)))
+    small = down(g)
+    over(255, np.clip(smooth(small, size * 0.055) * 0.55, 0, 1))
+    over(244, small)
+    return np.clip(np.round(grey), 0, 255).astype(np.uint8), np.round(alpha * 255).astype(np.uint8)
 
 
 def gen_icons():
@@ -222,7 +228,7 @@ def smooth(a, sigma):
 
 
 def gen_emblem(width=480):
-    """Black satin metal with a bevelled edge, lit from above."""
+    """Black metal with a bevelled edge that catches a light from above."""
     pts, aspect = outline()
     ss = 4
     h = int(round(width / aspect))
@@ -239,8 +245,8 @@ def gen_emblem(width=480):
     nx, ny = -gx * nz, -gy * nz
     light = lambda x, y, z: np.clip((nx * x + ny * y + nz * z) / np.sqrt(x * x + y * y + z * z), 0, 1)
     v = np.linspace(0, 1, H)[:, None]
-    grey = 20 + 16 * (1 - v) + 120 * light(0, -1, 0.35) ** 3 + 46 * light(-0.8, -0.5, 0.5) ** 6 + 46 * light(0.8, -0.5, 0.5) ** 6
-    grey += 190 * light(0, -0.9, 0.55) ** 24 * (1 - nz)
+    grey = 7 + 12 * (1 - v) + 135 * light(0, -1, 0.35) ** 3 + 46 * light(-0.8, -0.5, 0.5) ** 6 + 46 * light(0.8, -0.5, 0.5) ** 6
+    grey += 215 * light(0, -0.9, 0.55) ** 24 * (1 - nz)
     down = lambda a: a.reshape(H // ss, ss, W // ss, ss).mean((1, 3))
     alpha = down(mask)
     value = np.where(alpha > 0, down(grey * mask) / np.maximum(alpha, 1e-6), 0)
@@ -256,13 +262,36 @@ def gen_emblem(width=480):
     return g, a
 
 
+def gen_ring(n=300):
+    """The instrument round the emblem: how much light it adds. Only the lower right
+    quarter; the others are its mirror images."""
+    ss = 4
+    t = (np.arange(n * ss) + 0.5) / ss
+    x, y = np.meshgrid(t, t)
+    r, turn = np.hypot(x, y), np.degrees(np.arctan2(y, x))
+    a = np.zeros_like(r)
+    band = lambda at, wide: abs(r - at) < wide / 2
+    fade = np.cos(np.radians(turn)) ** 2  # brightest at the sides
+    a += band(284, 1) * (6 + 26 * fade)
+    a += band(262, 2) * (abs(turn - 24) < 15) * 58
+    a += band(262, 1) * 9
+    a += band(246, 1) * (abs(turn - 62) < 13) * 26
+    for step, long, light in ((2, 4, 20), (10, 9, 44)):
+        near = abs((turn + step / 2) % step - step / 2) * np.pi / 180 * r < 0.5
+        a += near * (r > 288) * (r < 288 + long) * light * (0.25 + 0.75 * fade)
+    a = a.reshape(n, ss, n, ss).mean((1, 3))
+    a = np.clip(np.round(a), 0, 255).astype(np.uint8)
+    (OUT / "ring.bin").write_bytes(struct.pack("<HH", n, n) + a.tobytes())
+    return a
+
+
 # --- a sheet to look at -----------------------------------------------------
 
-def sheet(type_, icons, emblem):
+def sheet(type_, icons, emblem, ring):
     index, data, metrics, advances = type_
     im = np.zeros((800, 1280), np.float32)
     y, x = np.mgrid[0:800, 0:1280]
-    im += 26 + 40 * np.exp(-(((x - 640) / 620) ** 2 + ((y - 250) / 420) ** 2))
+    im += 4 + 30 * np.exp(-(((x - 640) / 620) ** 2 + ((y - 250) / 420) ** 2))
 
     def paste(g, a, px, py):
         h, w = a.shape
@@ -279,6 +308,8 @@ def sheet(type_, icons, emblem):
                 paste(np.full((h, w), grey), a, (pen >> 4) + bx, py + by)
             pen += advances[style][i]
 
+    whole = np.concatenate([ring[::-1], ring])
+    im[:510, 340:940] += np.concatenate([whole[:, ::-1], whole], 1)[90:]
     g, a = emblem
     paste(g, a, 640 - g.shape[1] // 2, 110)
     for i, n in enumerate(ICONS):
@@ -297,7 +328,7 @@ if __name__ == "__main__":
     t = gen_type()
     i = gen_icons()
     e = gen_emblem()
-    sheet(t, i, e)
+    sheet(t, i, e, gen_ring())
     for f in sorted(OUT.glob("*.bin")):
         print(f"{f.name}: {f.stat().st_size / 1024:.0f} KB")
     print("metrics", t[2])

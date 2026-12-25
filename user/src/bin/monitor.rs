@@ -77,10 +77,11 @@ impl App {
         let took = (now - self.when).max(1);
         self.when = now;
         if let Ok(i) = sys::system(SYSTEM) {
-            let ticks = i.ticks - self.last.ticks;
-            if ticks > 0 {
-                let busy = 100 - (i.idle - self.last.idle) * 100 / ticks;
-                push(&mut self.cpu, busy as u32);
+            let time = i.time - self.last.time;
+            // The first time there is nothing to compare with.
+            if self.last.time > 0 && time > 0 {
+                let busy = time.saturating_sub(i.idle - self.last.idle);
+                push(&mut self.cpu, ((busy * 100 + time / 2) / time) as u32);
             }
             push(&mut self.memory, ((i.memory - i.memory_free) * 100 / i.memory.max(1)) as u32);
             self.last = i;
