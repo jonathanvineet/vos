@@ -50,6 +50,8 @@ fault fault-page   --expect 'EXCEPTION 14 (page fault)' --expect 'unmapped page,
 fault fault-write  --expect 'EXCEPTION 14 (page fault)' --expect 'protection violation, write'
 fault fault-double --expect 'EXCEPTION 8 (double fault)'
 fault fault-stack  --expect 'EXCEPTION 8 (double fault)' --expect 'last bad address 0xffffd000'
+fault stop-fault   --expect 'boot: sequence complete' --expect 'EXCEPTION 14' --shot build/stop-fault.png
+fault stop-panic   --expect 'boot: sequence complete' --expect 'KERNEL PANIC' --shot build/stop-panic.png
 
 if build user-suite; then
     rm -f build/test-disk.img

@@ -33,6 +33,7 @@ const CURVE: usize = 6;
 const SLOTS: usize = GLYPHS.len() + 1;
 const MISSING: usize = GLYPHS.len();
 
+#[derive(Clone)]
 pub struct Face {
     masks: [Mask; SLOTS],
     /// Distance from one character's origin to the next, in pixels.
@@ -189,7 +190,6 @@ impl Face {
     }
 
     /// Like `bake`, but fitted to the pixel grid, for text.
-    #[allow(dead_code)] // for the desktop
     pub fn bake_text(cap: usize, weight: f32) -> Face {
         // Whole positions in the glyph fall on pixel centres.
         let pad = (weight * 0.5 + 1.0) as i32 as f32 + 1.5;

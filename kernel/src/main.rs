@@ -17,6 +17,8 @@ mod elf;
 mod emblem;
 mod files;
 mod font;
+#[cfg(feature = "gallery")]
+mod gallery;
 mod gdt;
 mod glyphs;
 mod input;
@@ -25,6 +27,8 @@ mod limine;
 mod marks;
 mod mathx;
 mod mem;
+#[allow(dead_code)] // carries more than the kernel uses
+mod models;
 mod object;
 mod paint;
 mod pci;
@@ -34,6 +38,7 @@ mod raster;
 mod sched;
 mod serial;
 mod sprite;
+mod stop;
 mod sync;
 mod syscall;
 mod theme;
@@ -227,8 +232,15 @@ extern "C" fn start() -> ! {
         ],
     };
 
-    marks::bake();
+    // The desktop's type and marks, and the screen for when the kernel stops.
+    let begin = time::micros();
     let fonts = paint::Type::bake();
+    let faces = time::micros() - begin;
+    marks::bake();
+    stop::prepare(fb, &c, &view, &fonts.faces[3], &fonts.faces[1]);
+    let all = time::micros() - begin;
+    let (used, size) = raster::arena();
+    log!("display: text baked in {} us, marks in {} us, arena {} of {} KB", faces, all - faces, used / 1024, size / 1024);
 
     let mut t0 = time::now();
     let mut settled = false;
@@ -250,11 +262,22 @@ extern "C" fn start() -> ! {
         if !settled && t >= SETTLED {
             settled = true;
             log!("boot: sequence complete");
+            #[cfg(feature = "stop-fault")]
+            unsafe {
+                core::ptr::read_volatile(0xffff_ffff_0000_0000 as *const u8);
+            }
+            #[cfg(feature = "stop-panic")]
+            assert!(!settled, "deliberate panic, for the boot tests");
+            #[cfg(feature = "gallery")]
+            gallery::run(&c, fb, &view, &fonts.faces);
         }
         if t >= SETTLED + HOLD {
             break;
         }
     }
+    let begin = time::micros();
+    art::ground(&c);
+    log!("display: ground baked in {} us", time::micros() - begin);
     desktop::run(fb, &c, &view, &fonts)
 }
 
@@ -513,5 +536,10 @@ pub fn halt() -> ! {
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     log!("KERNEL PANIC: {}", info);
+    let reason = info.message();
+    let at = info.location().map_or(("?", 0), |l| (l.file(), l.line()));
+    let reason = format_args!("{} ({}:{})", reason, at.0, at.1);
+    stop::show(&stop::Report { reason: Some(reason), ..Default::default() });
+    log!("SYSTEM HALTED");
     halt()
 }

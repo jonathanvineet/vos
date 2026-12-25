@@ -31,7 +31,7 @@ wins.
 | `ICE` | D2D2D2 | primary text, selected row fill |
 | `SIGNAL` | F4F4F4 | focus, titles in focus, needs-you |
 
-`COAL` is in `VISION.md` but missing from `theme.rs`. `IRON` is new. No other
+No other
 greys in the UI; the 3D models have their own table in `models.rs`.
 
 Contrast ratios (WCAG; 4.5 is the floor for text, 3.0 for controls and focus):
@@ -91,7 +91,8 @@ between related controls, 16 between groups. List rows 24, plan rows 32, buttons
 | Work area | 0,28 1280x700 | windows live here |
 | Dock band | 0,728 1280x72 | no fill; the ground shows through |
 
-**Ground.** The boot background with its halo at 30% strength, same grain, plus
+**Ground.** The boot background with its halo at 30% strength and moved down to
+y=330, behind the emblem, same grain, plus
 the `emblem` model front-on, 500 px wide, centred at 640,410, at 80% brightness.
 Bake once into `bg()`. Nothing on it moves. No desktop icons, no wallpaper
 setting in the pilot.
@@ -178,7 +179,7 @@ The diamond is the status light, and each state also has words:
 | Planning | hollow, blinking 1 Hz | "Planning..." and "Esc to cancel" |
 | Running | hollow | "Step 2 of 4: Find notes older than 30 days" |
 | Needs approval | solid, 2 px frame round it | "Waiting for you: Delete 3 files" |
-| AI unavailable | crossed out | "AI is restarting. Commands still work." |
+| AI unavailable | hollow, struck through level | "AI is restarting. Commands still work." |
 
 **Plan panel.** Opens upward from the bar and shares its edges: x=280, w=720,
 bottom at 736, height to fit, at most 480, then the step list scrolls. `COAL`, 1 px

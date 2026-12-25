@@ -38,6 +38,10 @@ kernel/src/
   window.rs    windows as programs hold them: contents, events, limits
   desktop.rs   window management, dock, launcher, dialogs, pointer
   paint.rs     clipped drawing, text styles, damage, the pointer overlay
+  sprite.rs    3D models rendered to cached pictures
+  marks.rs     small shapes and pointers
+  stop.rs      the screen for when the kernel stops: no locks, no allocation
+  gallery.rs   every visual asset at once, for looking at (feature `gallery`)
   models.rs    GENERATED 3D meshes — see tools/gen_models.py
   pic.rs       interrupt controllers
   input.rs     PS/2 keyboard and mouse, decoded into an event queue

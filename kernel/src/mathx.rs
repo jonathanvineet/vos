@@ -83,3 +83,17 @@ pub fn pulse(a: f32, b: f32, t: f32) -> f32 {
         1.0 - smoothstep(mid, b, t)
     }
 }
+
+/// Sine of a whole number of degrees, to within 1e-5.
+pub fn sin_deg(degrees: i32) -> f32 {
+    // Fold into -90..=90, where the series is accurate.
+    let mut d = (degrees + 180).rem_euclid(360) - 180;
+    if d > 90 {
+        d = 180 - d;
+    } else if d < -90 {
+        d = -180 - d;
+    }
+    let x = d as f32 * (core::f32::consts::PI / 180.0);
+    let x2 = x * x;
+    x * (1.0 - x2 / 6.0 * (1.0 - x2 / 20.0 * (1.0 - x2 / 42.0 * (1.0 - x2 / 72.0))))
+}

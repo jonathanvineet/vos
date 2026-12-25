@@ -56,14 +56,25 @@ fn alloc(w: usize, h: usize) -> Mask {
     }
 }
 
+/// A new, empty mask, for shapes that work out their own coverage.
+pub fn blank(w: usize, h: usize) -> Mask {
+    alloc(w, h)
+}
+
+/// Bytes of the arena used so far, and its size.
+pub fn arena() -> (usize, usize) {
+    (unsafe { *ARENA_USED.0.get() }, ARENA_BYTES)
+}
+
 /// Scan-convert `contours` (already in mask pixel space) and add the coverage
 /// into `m`, saturating. Adding rather than replacing is what lets a glyph be
-/// built from many overlapping stroke quads.
-fn scan_add(m: &Mask, contours: &[&[Point]]) {
+/// built from many overlapping stroke quads. `E` is the most edges there can be;
+/// clearing room for them is most of the cost of a small shape.
+fn scan_add<const E: usize>(m: &Mask, contours: &[&[Point]]) {
     let (w, h) = (m.w, m.h);
     let out = m.data();
 
-    let mut edges: [(f32, f32, f32, f32); 1024] = [(0.0, 0.0, 0.0, 0.0); 1024];
+    let mut edges: [(f32, f32, f32, f32); E] = [(0.0, 0.0, 0.0, 0.0); E];
     let mut n_edges = 0usize;
     let (mut ytop, mut ybot) = (f32::MAX, f32::MIN);
     for c in contours {
@@ -167,7 +178,7 @@ pub fn bake(contours: &[&[Point]], w: usize, h: usize) -> Mask {
         n_refs += 1;
     }
 
-    scan_add(&m, &refs[..n_refs]);
+    scan_add::<1024>(&m, &refs[..n_refs]);
     m
 }
 
@@ -180,18 +191,19 @@ pub fn bake(contours: &[&[Point]], w: usize, h: usize) -> Mask {
 pub fn bake_strokes(lines: &[&[Point]], width: f32, w: usize, h: usize) -> Mask {
     let m = alloc(w, h);
     let r = width * 0.5;
+    // The pen. A decagon is indistinguishable from a circle at these sizes.
+    let mut pen = [(0.0f32, 0.0f32); 10];
+    for (k, d) in pen.iter_mut().enumerate() {
+        let a = k as f32 * (core::f32::consts::TAU / 10.0);
+        *d = (r * cos(a), r * sin(a));
+    }
 
     for line in lines {
         for i in 0..line.len() {
             // Disc at every vertex: caps at the ends, joins in between.
             let p = line[i];
-            let mut disc = [(0.0f32, 0.0f32); 10];
-            for (k, d) in disc.iter_mut().enumerate() {
-                // A decagon is indistinguishable from a circle at these sizes.
-                let a = k as f32 * (core::f32::consts::TAU / 10.0);
-                *d = (p.0 + r * cos(a), p.1 + r * sin(a));
-            }
-            scan_add(&m, &[&disc[..]]);
+            let disc = pen.map(|d| (p.0 + d.0, p.1 + d.1));
+            scan_add::<10>(&m, &[&disc[..]]);
 
             if i + 1 == line.len() {
                 continue;
@@ -210,7 +222,7 @@ pub fn bake_strokes(lines: &[&[Point]], width: f32, w: usize, h: usize) -> Mask 
                 (q.0 - nx, q.1 - ny),
                 (p.0 - nx, p.1 - ny),
             ];
-            scan_add(&m, &[&quad[..]]);
+            scan_add::<4>(&m, &[&quad[..]]);
         }
     }
 

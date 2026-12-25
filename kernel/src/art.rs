@@ -6,6 +6,7 @@ use crate::canvas::{a8, bg, Canvas, Shared, MAX_PIX};
 use crate::emblem;
 use crate::mathx::exp_neg;
 use crate::raster::{self, Mask};
+use crate::sprite;
 use crate::theme::{self, Rgb};
 use core::cell::UnsafeCell;
 
@@ -113,6 +114,83 @@ pub fn bake_glow(c: &Canvas, ecx: f32, ecy: f32) {
                 if v > 255 { 255 } else { v }
             };
             dst[i] = (f((d >> 16) & 0xff, lr) << 16) | (f((d >> 8) & 0xff, lg) << 8) | f(d & 0xff, lb);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Desktop
+// ---------------------------------------------------------------------------
+
+/// The part of the boot light that stays on behind the desktop, of 256.
+const DESKTOP_LIGHT: f32 = 77.0; // 30%
+
+/// Bake the desktop's ground into `bg()`: the boot ground and grain, the light
+/// turned down, and the emblem.
+///
+/// This replaces what `compose_base` reads, so call it once the splash is over.
+/// It may be called again.
+pub fn ground(c: &Canvas) {
+    let (w, h) = (c.w as i64, c.h as i64);
+    if w == 0 || h == 0 {
+        return;
+    }
+    // The light at squared distances of 0..=8 from its centre, 64 steps to 1,
+    // with 8 fraction bits.
+    const STEPS: usize = 64;
+    let mut light = [0i64; 8 * STEPS + 2];
+    let grey = theme::parts(theme::BEAM).1 as f32;
+    for (i, v) in light.iter_mut().enumerate() {
+        *v = (exp_neg(i as f32 / STEPS as f32 * 1.9) * 0.92 * grey * DESKTOP_LIGHT) as i64;
+    }
+
+    // Distances are squared with 16 fraction bits.
+    let (cx, cy) = (w / 2, h * 42 / 100);
+    let vignette = (1i64 << 32) / (cx * cx + cy * cy).max(1);
+    let (rx, ry) = ((w * 34 / 100).max(1), (h * 46 / 100).max(1));
+    let (light_x, light_y) = ((1i64 << 32) / (rx * rx), (1i64 << 32) / (ry * ry));
+    // The light is behind the emblem, a little above its middle.
+    let (ex, ey) = (w / 2, h * 41 / 80);
+    let ly = h * 33 / 80;
+
+    let buf = bg();
+    let slate = theme::parts(theme::SLATE).1 as i64;
+    let mut rng = Lcg(0x1337_c0de);
+    for y in 0..h {
+        let sky = slate * 256 * 11 * y * y / (10 * h * h);
+        let (vy, dy) = ((y - cy) * (y - cy) * vignette, (y - ly) * (y - ly) * light_y);
+        let row = &mut buf[(y * w) as usize..((y + 1) * w) as usize];
+        for (x, out) in row.iter_mut().enumerate() {
+            let dx = x as i64 - cx; // both are centred across
+            let far = ((dx * dx * vignette + vy) >> 16).min(1 << 16);
+            let dark = (sky * ((1 << 16) - far * 9 / 10)) >> 16;
+
+            let d = (dx * dx * light_x + dy) >> 16;
+            let d = d as usize * STEPS;
+            let lit = match light.get(d >> 16..(d >> 16) + 2) {
+                Some(l) => l[0] + (((l[1] - l[0]) * (d & 0xffff) as i64) >> 16),
+                None => 0,
+            };
+
+            // Seven levels of grain, and a random fraction of one so that slow
+            // gradients do not show as rings.
+            let grain = rng.below(7 * 256) as i64 - 3 * 256;
+            let v = ((dark + lit + grain) >> 8).clamp(0, 255) as u32;
+            *out = theme::rgb(v, v, v);
+        }
+    }
+
+    // 500 pixels wide on a 1280 pixel screen, at 80% brightness.
+    let size = (w * 500 * 100 / (1280 * 88)) as usize;
+    let emblem = sprite::bake_front(size, 80);
+    let (left, top) = (ex - size as i64 / 2, ey - size as i64 / 2);
+    for (i, (&g, &a)) in emblem.grey.iter().zip(&emblem.alpha).enumerate() {
+        let (x, y) = (left + (i % size) as i64, top + (i / size) as i64);
+        if a != 0 && x >= 0 && x < w && y >= 0 && y < h {
+            let under = &mut buf[(y * w + x) as usize];
+            let a = sprite::level(a);
+            let v = (g as u32 * a + (*under & 0xff) * (256 - a)) >> 8;
+            *under = theme::rgb(v, v, v);
         }
     }
 }

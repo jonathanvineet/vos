@@ -6,7 +6,7 @@
 
 use crate::canvas::Shared;
 use crate::gdt::{self, TablePtr};
-use crate::{block, input, log, pic, process, sched, time};
+use crate::{block, input, log, pic, process, sched, stop, time};
 use core::arch::{asm, global_asm};
 use core::cell::UnsafeCell;
 use core::mem::size_of;
@@ -246,6 +246,12 @@ fn fatal(f: &Frame) -> ! {
     log!("  r8  {:#018x} r9  {:#018x} r10 {:#018x}", f.r8, f.r9, f.r10);
     log!("  r11 {:#018x} r12 {:#018x} r13 {:#018x}", f.r11, f.r12, f.r13);
     log!("  r14 {:#018x} r15 {:#018x}", f.r14, f.r15);
+    stop::show(&stop::Report {
+        reason: Some(format_args!("{}, error {:#x}", name(f.vector), f.error)),
+        address: matches!(f.vector, PAGE_FAULT | DOUBLE_FAULT).then(fault_address),
+        instruction: Some(f.rip),
+        process: None,
+    });
     log!("SYSTEM HALTED");
     crate::halt()
 }

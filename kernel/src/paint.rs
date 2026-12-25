@@ -53,7 +53,7 @@ impl Rect {
 
 /// The five text styles, in the order of `ui::METRICS`.
 pub struct Type {
-    faces: [Face; 5],
+    pub faces: [Face; 5],
 }
 
 impl Type {
