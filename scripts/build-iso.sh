@@ -3,6 +3,7 @@
 # Build vos.iso — a hybrid BIOS + UEFI bootable image.
 #
 #   ./scripts/build-iso.sh            release build (default)
+#   ./scripts/build-iso.sh fast       about a second after a change, while working
 #   ./scripts/build-iso.sh debug      debug build
 #
 set -euo pipefail
@@ -36,13 +37,10 @@ fi
 
 # --- 2. kernel ------------------------------------------------------------
 echo ">> building kernel ($PROFILE)"
-if [ "$PROFILE" = "release" ]; then
-    cargo build --release -p vos-user --target "$USER_TARGET"
-    cargo build --release ${VOS_FEATURES:+--features "$VOS_FEATURES"}
-else
-    cargo build -p vos-user --target "$USER_TARGET"
-    cargo build ${VOS_FEATURES:+--features "$VOS_FEATURES"}
-fi
+CARGO_PROFILE="$PROFILE"
+[ "$PROFILE" = "debug" ] && CARGO_PROFILE="dev" # its folder is still called debug
+cargo build --profile "$CARGO_PROFILE" -p vos-user --target "$USER_TARGET"
+cargo build --profile "$CARGO_PROFILE" ${VOS_FEATURES:+--features "$VOS_FEATURES"}
 KERNEL="target/x86_64-unknown-none/$PROFILE/vos"
 
 # --- 3. iso tree ----------------------------------------------------------

@@ -10,6 +10,13 @@ codegen-units = 1
 opt-level = 3
 debug = false
 
+# For trying a change quickly. Test and hand out release builds.
+[profile.fast]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+incremental = true
+
 [profile.dev]
 panic = "abort"
 opt-level = 1

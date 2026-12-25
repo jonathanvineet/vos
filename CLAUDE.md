@@ -74,6 +74,7 @@ Every file in `user/src/bin/` becomes a program in the boot image.
 
 ```sh
 ./scripts/build-iso.sh        # -> build/vos.iso
+./scripts/build-iso.sh fast   # about a second after a change; not for testing
 ./scripts/run-qemu.sh         # BIOS boot
 ./scripts/run-qemu.sh uefi    # UEFI boot
 ```
