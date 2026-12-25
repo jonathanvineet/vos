@@ -317,9 +317,11 @@ fn check_user_mode() -> bool {
         let start = mem::free_or_pooled();
         let first = run("suite");
         let clean = settled();
+        desktop::forget_notices();
         let before = (mem::free_or_pooled(), mem::heap::stats().0);
         let second = run("suite");
         let clean = settled() && clean;
+        desktop::forget_notices();
         let after = (mem::free_or_pooled(), mem::heap::stats().0);
         log!("suite: {:?} then {:?}", first, second);
         log!("suite: free frames and heap bytes {:?} then {:?}", before, after);

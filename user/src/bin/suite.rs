@@ -654,7 +654,9 @@ fn processes() -> Test {
 
     // Settings need their own handle, whatever else we hold.
     ensure!(sys::settings(DESKTOP).is_ok() && sys::settings(CONSOLE).is_err());
-    ensure!([CONSOLE, DESKTOP, look].iter().all(|h| sys::set(*h, 0, 1) == Err(Error::BadHandle)));
+    ensure!([CONSOLE, DESKTOP].iter().all(|h| sys::set(*h, 0, 1) == Err(Error::BadHandle)));
+    // Neither can be written to.
+    ensure!([SYSTEM, look].iter().all(|h| sys::set(*h, 0, 1) == Err(Error::Denied)));
     ensure!(sys::disk(CONSOLE).is_err());
     // No window of ours has the keyboard.
     ensure!(sys::paste(DESKTOP) == Err(Error::Denied) && sys::copy(DESKTOP, "x") == Err(Error::Denied));

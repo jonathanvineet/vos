@@ -145,7 +145,8 @@ pub fn notice(program: &str, line: Vec<u8>) -> Result<(), Error> {
         while n.last.front().is_some_and(|(_, t)| now >= t + ALL_US) {
             n.last.pop_front();
         }
-        if n.last.len() >= MOST || n.last.iter().any(|(p, t)| *p == name && now < t + EACH_US) {
+        // The second only while there is no desktop yet to show them.
+        if n.last.len() >= MOST || n.waiting.len() >= MOST || n.last.iter().any(|(p, t)| *p == name && now < t + EACH_US) {
             return Err(Error::Limit);
         }
         n.last.push_back((name.clone(), now));
@@ -153,6 +154,16 @@ pub fn notice(program: &str, line: Vec<u8>) -> Result<(), Error> {
     }
     window::notify();
     Ok(())
+}
+
+/// Drop what nobody has seen, with the memory for it. For a test that looks for leaks,
+/// and makes programs say all kinds of things.
+#[cfg(feature = "user-suite")]
+pub fn forget_notices() {
+    let mut n = NOTICES.lock();
+    let old = core::mem::replace(&mut *n, Notices { waiting: Vec::new(), last: VecDeque::new() });
+    core::mem::drop(n);
+    core::mem::drop(old);
 }
 
 /// Close every window and switch off, or start again. The user has agreed.
