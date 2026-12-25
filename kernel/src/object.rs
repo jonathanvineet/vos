@@ -39,6 +39,8 @@ pub enum Object {
     /// Permission to open windows.
     Desktop,
     Window(Arc<crate::window::Owner>),
+    /// Permission to see what is running, and to stop it.
+    System,
 }
 
 #[derive(Clone)]
@@ -54,6 +56,7 @@ impl Handle {
                 Object::Console | Object::Desktop => right::WRITE,
                 Object::Spawner => right::SPAWN,
                 Object::Process(_) => right::WAIT | right::KILL,
+                Object::System => right::READ | right::KILL,
                 Object::Channel(_) | Object::File(_) | Object::Folder(_) | Object::Window(_) => {
                     right::READ | right::WRITE
                 }

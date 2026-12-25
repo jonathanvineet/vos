@@ -34,6 +34,11 @@ impl Space {
         self.root
     }
 
+    /// Bytes mapped for the program.
+    pub fn size(&self) -> u64 {
+        self.pages as u64 * PAGE
+    }
+
     /// Whether `pages` more would be allowed right now.
     pub fn has_room(&self, pages: usize) -> bool {
         let reserve = RESERVE + (heap::unmapped() / PAGE) as usize;

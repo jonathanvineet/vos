@@ -2,7 +2,10 @@
 
 use core::arch::asm;
 use vos_abi::ui::{Event, Item, WindowArgs};
-use vos_abi::{call, mode, Entry, Error, SpawnArgs, Stat, MAX_IO, NO_HANDLE};
+use alloc::vec::Vec;
+use vos_abi::{
+    call, mode, Entry, Error, ProcessInfo, SpawnArgs, Stat, SystemInfo, MAX_IO, MAX_LISTED, NO_HANDLE,
+};
 
 pub type Result<T> = core::result::Result<T, Error>;
 
@@ -226,4 +229,33 @@ pub fn event(window: Handle, timeout: u64) -> Result<Event> {
     let mut e = Event::default();
     call5(call::EVENT, window.0 as u64, &mut e as *mut Event as u64, timeout, 0, 0)?;
     Ok(e)
+}
+
+// --- the system as a whole ----------------------------------------------------
+
+/// Everything that is running, oldest first. The first is the system itself.
+pub fn processes(system: Handle) -> Result<Vec<ProcessInfo>> {
+    let mut v = alloc::vec![ProcessInfo::default(); MAX_LISTED];
+    let n = call5(call::PROCESSES, system.0 as u64, v.as_mut_ptr() as u64, v.len() as u64, 0, 0)?;
+    v.truncate(n as usize);
+    Ok(v)
+}
+
+pub fn system(system: Handle) -> Result<SystemInfo> {
+    let mut i = SystemInfo::default();
+    call5(call::SYSTEM, system.0 as u64, &mut i as *mut SystemInfo as u64, 0, 0, 0)?;
+    Ok(i)
+}
+
+/// Stop the process with this number, whoever started it.
+pub fn end(system: Handle, id: u64) -> Result<()> {
+    call5(call::END, system.0 as u64, id, 0, 0, 0).map(drop)
+}
+
+/// Ask the desktop to open an app, as if from the launcher.
+pub fn launch(desktop: Handle, app: &str, arg: &str) -> Result<()> {
+    let (n, a) = (app.as_bytes(), arg.as_bytes());
+    let desktop = desktop.0 as u64;
+    call5(call::LAUNCH, desktop, n.as_ptr() as u64, n.len() as u64, a.as_ptr() as u64, a.len() as u64)
+        .map(drop)
 }

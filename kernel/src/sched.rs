@@ -99,6 +99,10 @@ struct Sched {
     /// Timer ticks that found the machine idle, out of all ticks so far.
     idle: u64,
     ticks: u64,
+    /// When the current thread got the CPU, and the time the kernel's own
+    /// threads have used, in microseconds.
+    since: u64,
+    kernel: u64,
     running: bool,
 }
 
@@ -109,6 +113,8 @@ static SCHED: Lock<Sched> = Lock::new(Sched {
     free_stacks: Vec::new(),
     idle: 0,
     ticks: 0,
+    since: 0,
+    kernel: 0,
     running: false,
 });
 
@@ -307,7 +313,15 @@ fn reschedule() {
         gdt::set_kernel_stack(t.stack);
         syscall::KERNEL_RSP.store(t.stack, Ordering::Relaxed);
         let (root, load) = (t.root, t.fpu.as_deref().map(|f| f as *const Fpu));
+        let now = time::micros();
+        let used = now - core::mem::replace(&mut s.since, now);
+        let s = &mut *s;
         let was = s.threads[old].as_deref_mut().unwrap();
+        match &was.process {
+            Some(p) => drop(p.cpu.fetch_add(used, Ordering::Relaxed)),
+            None if was.priority != IDLE => s.kernel += used,
+            None => {}
+        }
         unsafe {
             // Interrupts are masked and the kernel uses none of these registers,
             // so this can happen before the stacks change over.
@@ -373,6 +387,16 @@ pub fn tick() {
 pub fn load() -> (u64, u64) {
     let s = SCHED.lock();
     (s.idle, s.ticks)
+}
+
+/// Microseconds the kernel's own threads have run for.
+pub fn kernel_time() -> u64 {
+    SCHED.lock().kernel
+}
+
+/// Whether a thread wants the CPU, as opposed to waiting for something.
+pub fn busy(id: Tid) -> bool {
+    SCHED.lock().get(id).is_some_and(|t| matches!(t.state, State::Ready | State::Running))
 }
 
 /// Called after a device interrupt: run what it woke, if that is more urgent.

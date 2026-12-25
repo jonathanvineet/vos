@@ -284,7 +284,7 @@ extern "C" fn start() -> ! {
 /// Everything there is to give: for programs the kernel starts itself.
 fn all_handles() -> alloc::vec::Vec<object::Handle> {
     use object::Object::*;
-    [Console, Spawner, Folder(vos_fs::ROOT), Desktop].map(object::Handle::new).into()
+    [Console, Spawner, Folder(vos_fs::ROOT), Desktop, System].map(object::Handle::new).into()
 }
 
 /// However greedy other programs are, using files must not take long. This thread

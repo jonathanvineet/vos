@@ -14,7 +14,8 @@ use crate::paint::{self, rect, width, Damage, Painter, Pointer, Rect, Type};
 use crate::process::{self, Process};
 use crate::sprite::{self, Icon};
 use crate::window::{self, Scene, Window};
-use crate::{log, mem, sched, time};
+use crate::sync::Lock;
+use crate::{files, log, mem, sched, time};
 use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::String;
@@ -45,13 +46,53 @@ struct App {
     about: &'static str,
     program: &'static str,
     icon: Icon,
+    /// What it is given beyond a window and files.
+    extra: &'static [Object],
 }
 
 static APPS: &[App] = &[
-    App { title: "About VOS", about: "What this system is", program: "about", icon: Icon::Car },
+    App {
+        title: "Terminal",
+        about: "Type commands",
+        program: "terminal",
+        icon: Icon::Console,
+        extra: &[Object::System, Object::Spawner],
+    },
+    App { title: "Files", about: "Browse and organise", program: "files", icon: Icon::Capsule, extra: &[] },
+    App { title: "Editor", about: "Write and edit text", program: "editor", icon: Icon::Batarang, extra: &[] },
+    App {
+        title: "System monitor",
+        about: "Watch what is running",
+        program: "monitor",
+        icon: Icon::Gargoyle,
+        extra: &[Object::System],
+    },
+    App { title: "About VOS", about: "What this system is", program: "about", icon: Icon::Car, extra: &[] },
     #[cfg(feature = "desktop-test")]
-    App { title: "Test window", about: "For tests", program: "uitest", icon: Icon::Batarang },
+    App { title: "Test window", about: "For tests", program: "uitest", icon: Icon::Emblem, extra: &[] },
 ];
+
+/// Apps that may run at once, and how many of those other programs may open, so
+/// that they cannot keep the user from opening one.
+const MAX_APPS: usize = 24;
+const MAX_REQUESTED: usize = 16;
+
+/// Apps that programs asked for: which one, and its argument.
+static REQUESTS: Lock<Vec<(usize, Vec<u8>)>> = Lock::new(Vec::new());
+
+/// Ask for an app to be opened. Only what the launcher offers can be.
+pub fn request(program: &[u8], arg: Vec<u8>) -> Result<(), Error> {
+    let app = APPS.iter().position(|a| a.program.as_bytes() == program).ok_or(Error::NotFound)?;
+    {
+        let mut r = REQUESTS.lock();
+        if r.len() >= 4 {
+            return Err(Error::Limit);
+        }
+        r.push((app, arg));
+    }
+    window::notify();
+    Ok(())
+}
 
 /// A window with everything the desktop knows about it.
 struct Win {
@@ -122,6 +163,7 @@ struct Launcher {
 /// The app that stopped working, and which button has the focus.
 struct Crash {
     app: usize,
+    arg: Vec<u8>,
     why: String,
     button: usize,
 }
@@ -160,7 +202,8 @@ struct Desk {
     unread: usize,
     intent: String,
     caret: bool,
-    running: Vec<(usize, Arc<Process>)>,
+    /// Which app, what it was asked to open, and its process.
+    running: Vec<(usize, Vec<u8>, Arc<Process>)>,
     opened: i32,
     clock: String,
     cpu: String,
@@ -177,9 +220,13 @@ enum Hover {
     Button(usize),
 }
 
-/// The handles an app starts with: console, desktop.
-fn handles() -> Vec<Handle> {
-    [Object::Console, Object::Desktop].map(Handle::new).into()
+/// The handles an app starts with: console, desktop, its files, all files, and
+/// then any extras. `user/src/files.rs` has the same list.
+fn handles(app: &App) -> Vec<Handle> {
+    let mut h: Vec<Handle> = [Object::Console, Object::Desktop].map(Handle::new).into();
+    h.extend(files::app_handles());
+    h.extend(app.extra.iter().cloned().map(Handle::new));
+    h
 }
 
 fn event(kind: u32, code: u32, mods: u32, x: i32, y: i32) -> Event {
@@ -544,13 +591,18 @@ impl Desk {
 
     // --- programs -----------------------------------------------------------
 
-    fn start(&mut self, app: usize) {
+    fn start(&mut self, app: usize, arg: Vec<u8>, limit: usize) {
         self.close_launcher();
         let a = &APPS[app];
-        match process::spawn(a.program, b"", handles(), None) {
+        let started = if self.running.len() < limit {
+            process::spawn(a.program, &arg, handles(a), None)
+        } else {
+            Err(Error::Limit)
+        };
+        match started {
             Ok(p) => {
                 log!("desktop: started {}", a.title);
-                self.running.push((app, p));
+                self.running.push((app, arg, p));
             }
             Err(e) => {
                 let why = match e {
@@ -564,15 +616,19 @@ impl Desk {
     }
 
     fn follow_programs(&mut self) {
+        let asked = core::mem::take(&mut *REQUESTS.lock());
+        for (app, arg) in asked {
+            self.start(app, arg, MAX_REQUESTED);
+        }
         let mut ended = Vec::new();
-        self.running.retain(|(app, p)| match p.status() {
+        self.running.retain_mut(|(app, arg, p)| match p.status() {
             Some(s) => {
-                ended.push((*app, s));
+                ended.push((*app, core::mem::take(arg), s));
                 false
             }
             None => true,
         });
-        for (app, status) in ended {
+        for (app, arg, status) in ended {
             let title = APPS[app].title;
             let why = match status {
                 0 | STATUS_KILLED => continue,
@@ -582,7 +638,7 @@ impl Desk {
             log!("desktop: {} stopped working: {}", title, why);
             self.end_drag(false);
             self.close_launcher();
-            self.refocus(|d| d.crash = Some(Crash { app, why, button: 0 }));
+            self.refocus(|d| d.crash = Some(Crash { app, arg, why, button: 0 }));
             self.damage.add(self.screen());
         }
     }
@@ -595,7 +651,7 @@ impl Desk {
             self.wins[i].window.send(event(event::FOCUS, 1, 0, 0, 0));
         }
         if button == 1 {
-            self.start(c.app);
+            self.start(c.app, c.arg, MAX_APPS);
         }
     }
 
@@ -850,7 +906,7 @@ impl Desk {
             Key::Escape => return self.close_launcher(),
             Key::Enter => {
                 if let Some(&app) = found.get(l.selected) {
-                    self.start(app);
+                    self.start(app, Vec::new(), MAX_APPS);
                 }
                 return;
             }
@@ -1068,7 +1124,7 @@ impl Desk {
             if self.launcher_rect().has(x, y) {
                 let found = self.found();
                 if let Some(i) = (0..found.len()).find(|&i| self.launcher_tile(i).has(x, y)) {
-                    self.start(found[i]);
+                    self.start(found[i], Vec::new(), MAX_APPS);
                 }
                 return;
             }

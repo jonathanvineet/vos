@@ -62,7 +62,7 @@ pub fn attach(desktop: Tid) {
     *DESKTOP.lock() = Some(desktop);
 }
 
-fn notify() {
+pub fn notify() {
     if let Some(t) = *DESKTOP.lock() {
         sched::unpark(t);
     }

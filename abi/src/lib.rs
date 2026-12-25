@@ -67,8 +67,16 @@ pub mod call {
     pub const EVENT: u64 = 25;
     /// (window, ptr, len)
     pub const TITLE: u64 = 26;
+    /// (system, *ProcessInfo, room for this many) -> how many were filled in
+    pub const PROCESSES: u64 = 27;
+    /// (system, *SystemInfo)
+    pub const SYSTEM: u64 = 28;
+    /// (system, number) stops the process with that number
+    pub const END: u64 = 29;
+    /// (desktop, name, len, argument, len) asks the desktop to open an app
+    pub const LAUNCH: u64 = 30;
     /// One more than the highest number.
-    pub const COUNT: u64 = 27;
+    pub const COUNT: u64 = 31;
 }
 
 /// Why a call failed. Returned negated.
@@ -186,3 +194,48 @@ pub struct Entry {
 }
 
 const _: () = assert!(core::mem::size_of::<Entry>() == 128);
+
+/// Most processes there can be, and one more for the system itself.
+pub const MAX_LISTED: usize = 65;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ProcessInfo {
+    /// 0 is the system itself, which cannot be stopped.
+    pub id: u64,
+    /// Microseconds of processor time so far.
+    pub cpu: u64,
+    /// Bytes.
+    pub memory: u64,
+    /// Whether it wants the processor, as opposed to waiting for something.
+    pub running: u32,
+    pub system: u32,
+    pub name_len: u32,
+    pub name: [u8; 28],
+}
+
+const _: () = assert!(core::mem::size_of::<ProcessInfo>() == 64);
+
+impl ProcessInfo {
+    pub fn name(&self) -> &str {
+        self.name.get(..self.name_len as usize).and_then(|n| core::str::from_utf8(n).ok()).unwrap_or("?")
+    }
+
+    /// Long names are cut.
+    pub fn set_name(&mut self, name: &str) {
+        let n = name.floor_char_boundary(self.name.len());
+        self.name[..n].copy_from_slice(&name.as_bytes()[..n]);
+        self.name_len = n as u32;
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemInfo {
+    /// Timer ticks so far, and those that found nothing to do.
+    pub ticks: u64,
+    pub idle: u64,
+    /// Bytes.
+    pub memory: u64,
+    pub memory_free: u64,
+}

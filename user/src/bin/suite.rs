@@ -7,13 +7,14 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 use vos::{println, right, sys, Error, Handle, CONSOLE, STATUS_FAULT, STATUS_KILLED};
-use vos_abi::{call, MAX_HANDLES, MAX_MESSAGE};
+use vos_abi::{call, ProcessInfo, MAX_HANDLES, MAX_MESSAGE};
 
 vos::main!(main);
 
 const SPAWNER: Handle = Handle(1);
 const ROOT: Handle = Handle(2);
 const DESKTOP: Handle = Handle(3);
+const SYSTEM: Handle = Handle(4);
 const SECOND: u64 = 1_000_000;
 
 type Test = Result<(), &'static str>;
@@ -27,7 +28,7 @@ macro_rules! ensure {
 }
 
 fn main(_: usize, _: &[u8]) -> u32 {
-    let tests: [(&str, fn() -> Test); 18] = [
+    let tests: [(&str, fn() -> Test); 19] = [
         ("faults", faults),
         ("bad calls", bad_calls),
         ("rights", rights),
@@ -46,6 +47,7 @@ fn main(_: usize, _: &[u8]) -> u32 {
         ("chaos", chaos),
         ("files", files),
         ("windows", windows),
+        ("processes", processes),
     ];
     let mut failed = 0;
     for (name, test) in tests {
@@ -335,7 +337,7 @@ fn limits() -> Test {
     while let Ok(h) = sys::dup(CONSOLE, u32::MAX) {
         held.push(h);
     }
-    ensure!(held.len() == MAX_HANDLES - 4);
+    ensure!(held.len() == MAX_HANDLES - 5);
     ensure!(sys::channel() == Err(Error::Limit));
     ensure!(sys::spawn(SPAWNER, "helper", b"", &[]) == Err(Error::Limit));
     for h in held {
@@ -607,5 +609,46 @@ fn windows() -> Test {
     for h in more.into_iter().chain([look, w]) {
         ensure!(sys::close(h) == Ok(()));
     }
+    Ok(())
+}
+
+/// Seeing and stopping others takes a handle that allows it.
+fn processes() -> Test {
+    ensure!(matches!(sys::processes(CONSOLE), Err(Error::Denied | Error::BadHandle)));
+    ensure!(matches!(sys::end(DESKTOP, 1), Err(Error::Denied | Error::BadHandle)));
+    let look = sys::dup(SYSTEM, right::READ).map_err(|_| "dup")?;
+    let list = || sys::processes(look).map_err(|_| "processes");
+    ensure!(list()?[0].id == 0 && list()?[0].system == 1);
+
+    let p = sys::spawn(SPAWNER, "helper", b"spin", &[]).map_err(|_| "spawn")?;
+    sys::sleep_ms(300);
+    let all = list()?;
+    let it = *all.iter().find(|i| i.name() == "helper").ok_or("not listed")?;
+    ensure!(it.running == 1 && it.memory > 0 && it.system == 0);
+    // It had the processor to itself while we slept.
+    ensure!((100_000..5_000_000).contains(&it.cpu));
+    ensure!(all.windows(2).all(|w| w[0].id < w[1].id));
+
+    ensure!(sys::end(look, it.id) == Err(Error::Denied));
+    ensure!(sys::end(SYSTEM, 0) == Err(Error::Denied));
+    ensure!(sys::end(SYSTEM, u64::MAX) == Err(Error::NotFound));
+    ensure!(sys::end(SYSTEM, it.id) == Ok(()));
+    ensure!(sys::wait(p, 5 * SECOND) == Ok(STATUS_KILLED));
+    ensure!(sys::end(SYSTEM, it.id) == Err(Error::NotFound));
+    ensure!(list()?.iter().all(|i| i.id != it.id));
+
+    // Only as many as there is room for, and only into our own memory.
+    let ask = |at: u64, room: u64| unsafe { sys::raw(call::PROCESSES, SYSTEM.0 as u64, at, room, 0, 0) };
+    let mut one = [ProcessInfo { id: 77, ..Default::default() }; 2];
+    ensure!(ask(one.as_mut_ptr() as u64, 1) == 1 && one[1].id == 77);
+    ensure!(ask(0xffff_ffff_8000_0000, 9) == -(Error::BadAddress as i64));
+    ensure!(ask(u64::MAX - 8, u64::MAX) == -(Error::BadAddress as i64));
+    let info = sys::system(look).map_err(|_| "system")?;
+    ensure!(info.idle <= info.ticks && info.memory_free < info.memory);
+
+    // Only apps can be opened this way.
+    ensure!(sys::launch(DESKTOP, "helper", "") == Err(Error::NotFound));
+    ensure!(sys::launch(CONSOLE, "about", "") == Err(Error::BadHandle));
+    ensure!(sys::close(p) == Ok(()) && sys::close(look) == Ok(()));
     Ok(())
 }

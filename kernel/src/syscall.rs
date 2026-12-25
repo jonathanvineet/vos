@@ -3,7 +3,7 @@
 use crate::io::wrmsr;
 use crate::object::{self, Endpoint, Handle, Message, Object};
 use crate::process::{self, Process};
-use crate::{files, gdt, sched, time, window};
+use crate::{desktop, files, gdt, mem, sched, time, window};
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -12,7 +12,7 @@ use core::sync::atomic::AtomicU64;
 use vos_abi::ui::{Item, WindowArgs, MAX_ITEMS, MAX_TEXT, MAX_TITLE};
 use vos_abi::{
     call, mode, right, Entry, Error, SpawnArgs, Stat, MAX_ARG, MAX_HANDLES, MAX_IO, MAX_MESSAGE,
-    MAX_PATH, NO_HANDLE, STATUS_KILLED,
+    MAX_PATH, NO_HANDLE, STATUS_KILLED, SystemInfo,
 };
 
 const IA32_STAR: u32 = 0xc000_0081;
@@ -198,6 +198,39 @@ fn run(p: &Process, n: u64, [a, b, c, d, e]: [u64; 5]) -> Result<u64, Error> {
             find_window(p, a, right::WRITE)?.set_title(title);
             Ok(0)
         }
+        call::PROCESSES => {
+            find_system(p, a, right::READ)?;
+            let list = process::list();
+            let n = list.len().min(c as usize);
+            for (i, info) in list[..n].iter().enumerate() {
+                let at = b.checked_add((i * size_of_val(info)) as u64).ok_or(Error::BadAddress)?;
+                p.write(at, bytes_of(info))?;
+            }
+            Ok(n as u64)
+        }
+        call::SYSTEM => {
+            find_system(p, a, right::READ)?;
+            let (idle, ticks) = sched::load();
+            let (free, total) = mem::frame::stats();
+            let info = SystemInfo {
+                ticks,
+                idle,
+                memory: total as u64 * mem::PAGE,
+                memory_free: free as u64 * mem::PAGE,
+            };
+            p.write(b, bytes_of(&info)).map(|_| 0)
+        }
+        call::END => {
+            find_system(p, a, right::KILL)?;
+            process::end(b).map(|_| 0)
+        }
+        call::LAUNCH => {
+            if !matches!(p.handles.lock().get(handle(a)?, right::WRITE)?.object, Object::Desktop) {
+                return Err(Error::BadHandle);
+            }
+            let name = copy_in(p, b, c, MAX_NAME)?;
+            desktop::request(&name, copy_in(p, d, e, MAX_ARG)?).map(|_| 0)
+        }
         _ => Err(Error::BadCall),
     }
 }
@@ -223,6 +256,13 @@ fn copy_in(p: &Process, at: u64, len: u64, max: usize) -> Result<Vec<u8>, Error>
 fn find_process(p: &Process, h: u64, need: u32) -> Result<Arc<Process>, Error> {
     match &p.handles.lock().get(handle(h)?, need)?.object {
         Object::Process(q) => Ok(q.clone()),
+        _ => Err(Error::BadHandle),
+    }
+}
+
+fn find_system(p: &Process, h: u64, need: u32) -> Result<(), Error> {
+    match p.handles.lock().get(handle(h)?, need)?.object {
+        Object::System => Ok(()),
         _ => Err(Error::BadHandle),
     }
 }

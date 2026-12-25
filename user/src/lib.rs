@@ -4,13 +4,18 @@
 
 extern crate alloc;
 
+pub mod files;
 mod heap;
 mod rt;
 pub mod sys;
+pub mod text;
 pub mod ui;
+pub mod widgets;
 
 pub use sys::Handle;
-pub use vos_abi::{right, Error, FOREVER, STATUS_FAULT, STATUS_KILLED};
+pub use vos_abi::{
+    right, Error, ProcessInfo, Stat, SystemInfo, FOREVER, MAX_MESSAGE, STATUS_FAULT, STATUS_KILLED,
+};
 
 use core::fmt::{self, Write};
 
@@ -23,7 +28,14 @@ impl Write for Console {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         for part in s.as_bytes().chunks(512) {
             // A program without a console just runs quietly.
-            let _ = sys::write(CONSOLE, part);
+            if sys::write(CONSOLE, part) != Err(Error::BadHandle) {
+                continue;
+            }
+            // Started from a terminal, it has a channel to it instead. Wait for
+            // the terminal to catch up rather than lose lines.
+            while sys::send(CONSOLE, part, None) == Err(Error::Limit) {
+                sys::sleep_ms(5);
+            }
         }
         Ok(())
     }

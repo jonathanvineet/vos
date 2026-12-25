@@ -103,6 +103,7 @@ if build ""; then
     rm -f build/test-disk.img
     check bios --disk build/test-disk.img "${EARLY[@]}" \
         --expect 'blank disk, formatting' "${LATE[@]}" --shot build/boot.png
+    ./scripts/apps-test.sh || failed=1
     rm -f build/test-disk.img
     check uefi --uefi "${EARLY[@]}" --expect 'IN MEMORY ONLY' "${LATE[@]}" --shot build/boot-uefi.png
 else

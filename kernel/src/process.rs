@@ -7,11 +7,11 @@ use crate::sched::{self, Tid};
 use crate::sync::{Lock, Masked};
 use crate::{elf, gdt, log, time};
 use alloc::string::String;
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::arch::naked_asm;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use vos_abi::{Error, MAX_ARG, STATUS_FAULT, STATUS_KILLED};
+use vos_abi::{Error, ProcessInfo, MAX_ARG, STATUS_FAULT, STATUS_KILLED};
 
 const MAX_PROCESSES: usize = 64;
 /// Of those, how many only the kernel may use, so that programs cannot stop it
@@ -39,6 +39,8 @@ pub struct Process {
     pub channels: Arc<AtomicUsize>,
     /// Likewise for windows.
     pub windows: Arc<AtomicUsize>,
+    /// Microseconds of CPU used so far. The scheduler adds to it.
+    pub cpu: AtomicU64,
     stopping: AtomicBool,
     end: Lock<End>,
 }
@@ -50,6 +52,8 @@ struct End {
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 static LIVE: AtomicUsize = AtomicUsize::new(0);
+/// Every process that has not ended. `LIVE` makes sure there is a free slot.
+static ALL: Lock<[Option<Weak<Process>>; MAX_PROCESSES]> = Lock::new([const { None }; MAX_PROCESSES]);
 static PROGRAMS: Lock<Vec<(String, &'static [u8])>> = Lock::new(Vec::new());
 
 /// Register the programs that came with the boot image.
@@ -102,7 +106,55 @@ pub fn spawn(
     let _masked = Masked::new();
     let t = sched::spawn_user(sched::NORMAL, main, p.clone(), root);
     *p.thread.lock() = Some(t);
+    let mut all = ALL.lock();
+    if let Some(slot) = all.iter_mut().find(|s| s.is_none()) {
+        *slot = Some(Arc::downgrade(&p));
+    }
+    drop(all);
     Ok(p)
+}
+
+/// Every process, oldest first. The caller must not hold a lock when it drops
+/// them, because one may have ended meanwhile.
+fn all() -> Vec<Arc<Process>> {
+    let mut list = Vec::with_capacity(MAX_PROCESSES);
+    list.extend(ALL.lock().iter().flatten().filter_map(|p| p.upgrade()));
+    list.sort_by_key(|p| p.id);
+    list
+}
+
+/// What is running, starting with the system itself.
+pub fn list() -> Vec<ProcessInfo> {
+    let mut system = ProcessInfo {
+        cpu: sched::kernel_time(),
+        memory: crate::mem::heap::stats().1,
+        running: 1,
+        system: 1,
+        ..Default::default()
+    };
+    system.set_name("System");
+    let mut out = alloc::vec![system];
+    for p in all() {
+        let thread = *p.thread.lock();
+        let mut i = ProcessInfo {
+            id: p.id,
+            cpu: p.cpu.load(Ordering::Relaxed),
+            memory: p.space.lock().as_ref().map_or(0, |s| s.size()),
+            running: thread.is_some_and(sched::busy) as u32,
+            ..Default::default()
+        };
+        i.set_name(&p.name);
+        out.push(i);
+    }
+    out
+}
+
+/// Stop the process with this number.
+pub fn end(id: u64) -> Result<(), Error> {
+    if id == 0 {
+        return Err(Error::Denied);
+    }
+    all().iter().find(|p| p.id == id).map(|p| p.kill()).ok_or(Error::NotFound)
 }
 
 fn build(
@@ -134,6 +186,7 @@ fn build(
         // the limit.
         channels: parent.map_or_else(Default::default, |p| p.channels.clone()),
         windows: parent.map_or_else(Default::default, |p| p.windows.clone()),
+        cpu: AtomicU64::new(0),
         stopping: AtomicBool::new(false),
         end: Lock::new(End { status: None, waiters: Vec::new() }),
     };
@@ -201,6 +254,10 @@ pub fn exit(status: u64) -> ! {
         sched::leave_user_space();
         let space = p.space.lock().take();
         drop(space);
+        // Here `p` still keeps it alive, so this frees nothing under the lock.
+        if let Some(slot) = ALL.lock().iter_mut().find(|s| s.as_ref().is_some_and(|w| w.as_ptr() == Arc::as_ptr(&p))) {
+            *slot = None;
+        }
         LIVE.fetch_sub(1, Ordering::Relaxed);
         let waiters = {
             let mut end = p.end.lock();

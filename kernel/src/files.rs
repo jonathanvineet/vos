@@ -2,9 +2,11 @@
 
 use crate::block::{self, Virtio};
 use crate::mem::{frame, phys_to_virt};
+use crate::object::{Handle, Object};
 use crate::sync::{Mutex, MutexGuard};
 use crate::{log, sched, time};
-use vos_abi::Error;
+use core::sync::atomic::{AtomicU64, Ordering};
+use vos_abi::{right, Error};
 use vos_fs::{Disk, Fs, IoError, MountError, BLOCK, ROOT};
 
 /// Storage for a machine without a usable disk. Lost at power off.
@@ -85,6 +87,19 @@ pub fn with<T>(f: impl FnOnce(&mut Fs<Volume>) -> Result<T, vos_fs::Error>) -> R
     })
 }
 
+/// The folder apps may change, or 0 if there is none.
+static HOME: AtomicU64 = AtomicU64::new(0);
+
+/// What every app gets: its own folder to change, and all files to look at.
+/// Does not touch the disk, so the desktop may call it.
+pub fn app_handles() -> [Handle; 2] {
+    let all = Handle { object: Object::Folder(vos_fs::ROOT), rights: right::READ | right::SHARE };
+    match HOME.load(Ordering::Relaxed) {
+        0 => [all.clone(), all],
+        id => [Handle::new(Object::Folder(id as vos_fs::Id)), all],
+    }
+}
+
 /// Open the disk, or fall back to memory. Returns whether files will last.
 pub fn init() -> bool {
     let (fs, lasting) = match block::init().map(open) {
@@ -100,6 +115,17 @@ pub fn init() -> bool {
     };
     let (free, total) = fs.space();
     log!("files: {} of {} MiB free", free >> 20, total >> 20);
+    let mut fs = fs;
+    let now = crate::time::wall();
+    for path in ["home", "home/Documents", "system"] {
+        if fs.find(vos_fs::ROOT, path).is_err() {
+            if let Err(e) = fs.create(vos_fs::ROOT, path, true, now) {
+                log!("files: could not create /{} ({:?})", path, e);
+            }
+        }
+    }
+    let home = fs.find(vos_fs::ROOT, "home").ok().filter(|&id| fs.stat(id).is_ok_and(|s| s.folder));
+    HOME.store(home.unwrap_or(0) as u64, Ordering::Relaxed);
     *lock() = Some(fs);
     sched::spawn(sched::NORMAL, saver, 0);
     lasting
