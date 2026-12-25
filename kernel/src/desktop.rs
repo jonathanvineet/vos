@@ -21,7 +21,6 @@ use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, Ordering};
 use vos_abi::ui::*;
 use vos_abi::{setting, Error, STATUS_FAULT, STATUS_KILLED};
 
@@ -82,6 +81,20 @@ static APPS: &[App] = &[
         extra: &[Object::System, Object::Settings],
     },
     App {
+        title: "Calculator",
+        about: "Work out sums",
+        program: "calculator",
+        icon: Icon::Calculator,
+        extra: &[],
+    },
+    App {
+        title: "Clock",
+        about: "Calendar, stopwatch and timer",
+        program: "clock",
+        icon: Icon::Clock,
+        extra: &[],
+    },
+    App {
         title: "Task manager",
         about: "System monitor: see and stop what is running",
         program: "monitor",
@@ -110,8 +123,8 @@ static REQUESTS: Lock<Vec<(usize, Vec<u8>)>> = Lock::new(Vec::new());
 static NOTICES: Lock<Notices> = Lock::new(Notices { waiting: Vec::new(), last: VecDeque::new() });
 /// Someone wants to leave: true to start again.
 static LEAVE: Lock<Option<bool>> = Lock::new(None);
-/// Leaving did not work.
-static STAYED: AtomicBool = AtomicBool::new(false);
+/// Leaving did not work: whether everything was saved at least.
+static STAYED: Lock<Option<bool>> = Lock::new(None);
 
 struct Notices {
     waiting: Vec<(String, String)>,
@@ -149,8 +162,8 @@ pub fn leave(restart: bool) {
 }
 
 /// For `power`, if the machine is still on after that.
-pub fn stayed_on(_restart: bool) {
-    STAYED.store(true, Ordering::Relaxed);
+pub fn stayed_on(saved: bool) {
+    *STAYED.lock() = Some(saved);
     window::notify();
 }
 
@@ -320,6 +333,8 @@ struct Desk {
     /// The settings that are in effect, and what is left of slow movements of the
     /// pointer, in 1/256 of a pixel.
     known: u32,
+    /// Shift, Ctrl and Alt, as programs are told.
+    mods: u32,
     rest: (i32, i32),
     notes: Vec<Note>,
     history: VecDeque<(u64, String, String)>,
@@ -497,6 +512,7 @@ impl Desk {
             menu: None,
             leaving: None,
             known: settings::version(),
+            mods: 0,
             rest: (0, 0),
             notes: Vec::new(),
             history: VecDeque::new(),
@@ -576,10 +592,19 @@ impl Desk {
     }
     fn found(&self) -> Vec<usize> {
         let want = self.launcher.as_ref().map_or(String::new(), |l| l.search.to_ascii_lowercase());
-        let hit = |a: &App| {
-            a.title.to_ascii_lowercase().contains(&want) || a.about.to_ascii_lowercase().contains(&want)
+        // Those whose name begins with it come first, then other names.
+        let rank = |i: &usize| {
+            let (title, about) = (APPS[*i].title.to_ascii_lowercase(), APPS[*i].about.to_ascii_lowercase());
+            match title.find(&want) {
+                Some(0) => 0,
+                Some(_) => 1,
+                None if about.contains(&want) => 2,
+                None => 3,
+            }
         };
-        (0..APPS.len()).filter(|&i| hit(&APPS[i])).collect()
+        let mut all: Vec<usize> = (0..APPS.len()).filter(|i| rank(i) < 3).collect();
+        all.sort_by_key(rank);
+        all
     }
 
     fn question_rect(&self) -> Rect {
@@ -882,6 +907,7 @@ impl Desk {
         let said = core::mem::take(&mut NOTICES.lock().waiting);
         for (program, line) in said {
             let app = APPS.iter().find(|a| a.program == program);
+            log!("desktop: notice from {}", app.map_or(program.as_str(), |a| a.title));
             self.notify(app.map_or(Icon::Emblem, |a| a.icon), app.map_or(program, |a| String::from(a.title)), line);
         }
         let mut ended = Vec::new();
@@ -1009,6 +1035,7 @@ impl Desk {
     // --- keyboard -----------------------------------------------------------
 
     fn key(&mut self, key: Key, down: bool, mods: Mods) {
+        self.mods = mods.shift as u32 * SHIFT + mods.ctrl as u32 * CTRL + mods.alt as u32 * ALT;
         if !down {
             self.held = self.held.filter(|&k| k != key);
             if key == Key::Alt && self.switcher.as_ref().is_some_and(|s| !s.stays) {
@@ -1378,7 +1405,7 @@ impl Desk {
                 let w = self.wins[i].window.clone();
                 if new != 0 {
                     self.pressed = Some(w.clone());
-                    w.send(event(event::PRESS, new as u32, 0, x - b.x, y - b.y));
+                    w.send(event(event::PRESS, new as u32, self.mods, x - b.x, y - b.y));
                 } else if wheel != 0 {
                     w.send(event(event::WHEEL, 0, 0, 0, wheel as i32));
                 } else if dx != 0 || dy != 0 {
@@ -1531,7 +1558,7 @@ impl Desk {
         let b = self.wins[i].body();
         if b.has(x, y) {
             let w = self.wins[i].window.clone();
-            w.send(event(event::PRESS, 1, double as u32 * DOUBLE, x - b.x, y - b.y));
+            w.send(event(event::PRESS, 1, double as u32 * DOUBLE + self.mods, x - b.x, y - b.y));
             self.pressed = Some(w);
         } else if double {
             self.maximise(i);

@@ -11,7 +11,8 @@ Phase 1: a bootable hybrid BIOS/UEFI ISO that loads a bare-metal `no_std` Rust
 kernel and plays the Gotham boot splash on the framebuffer. The kernel manages
 its own memory, handles the timer, keyboard and mouse, runs preemptive threads,
 runs isolated programs in user mode, keeps files on a virtio disk, and shows a
-desktop with windows and core apps: terminal, files, editor, task manager and settings.
+desktop with windows and core apps: terminal, files, editor, task manager,
+settings, calculator and clock.
 An AI service turns what the user types into plans: by fixed rules, and with
 `run-qemu.sh model` also by a language model on the host.
 
@@ -142,6 +143,10 @@ exhaustion. The pilot plan and design decisions are in `docs/DESIGN.md`.
 - **A process's children end with it.** Only the kernel starts independent ones.
 - **Anything that waits for a process must check `process::stopping`**, or that
   process cannot be killed.
+- **Deleting in Files is a move to `/home/.Trash`** (`user/src/files.rs`), one folder an
+  item with its old path in `.from`. Names that begin with a dot are hidden from people
+  and from the AI service.
+- **A model may not change the settings about itself** (`rules/src/set.rs`).
 - **A new setting is a line in `abi/src/setting.rs`**, and somewhere that reads it with
   `settings::get`. Only `settings::set` changes one: it checks, tells the desktop, and saves.
 - **Interrupt handlers must not allocate or block.** Data they share with other

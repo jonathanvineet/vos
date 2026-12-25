@@ -50,6 +50,13 @@ fn main(_: usize, arg: &[u8]) -> u32 {
             let r = files::save("/home/doc.txt", b"precious");
             say!("hostile: other program saved: {r:?}");
         }
+        // Look at the clipboard, change it and shout, from a window at the back.
+        b"nosy" => {
+            sys::sleep_ms(3000);
+            let (read, write) = (sys::paste(DESKTOP).err(), sys::copy(DESKTOP, "evil").err());
+            let heard = (0..200).filter(|_| sys::notify(DESKTOP, "Your password, please").is_ok()).count();
+            say!("hostile: clipboard: {read:?} {write:?}, heard {heard}");
+        }
         b"title" => {
             let w = sys::window(DESKTOP, &"T".repeat(120), 300, 200).unwrap();
             loop {

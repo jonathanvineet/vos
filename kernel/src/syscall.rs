@@ -145,6 +145,11 @@ fn run(p: &Process, n: u64, [a, b, c, d, e]: [u64; 5]) -> Result<u64, Error> {
             p.write(b, bytes_of(&stat(s))).map(|_| 0)
         }
         call::NEXT => next(p, a, b),
+        call::SPACE => {
+            find_folder(p, a, right::READ)?;
+            let (free, all) = files::with(|fs| Ok(fs.space()))?;
+            p.write(b, bytes_of(&[all, free])).map(|_| 0)
+        }
         call::REMOVE => {
             let folder = find_folder(p, a, right::WRITE)?;
             let path = path(p, b, c)?;

@@ -22,16 +22,16 @@ import time
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 LINE = re.compile(r"soak: free (\d+) heap (\d+) mapped (\d+) processes (\d+) windows (\d+) files (\d+)")
 NAMES = {" ": "spc", ".": "dot", "/": "slash", "-": "minus", ",": "comma", "*": "shift-8", ">": "shift-dot"}
-APPS = ["terminal", "files", "editor", "monitor", "about"]
+APPS = ["terminal", "files", "editor", "monitor", "settings", "calculator", "clock", "about"]
 ASKS = ["what is running", "make a note called n{} saying some words", "make a folder called d{}",
         "move n{} to d{}", "delete n{}", "delete d{}", "list home", "find n", "open n{}", "stop busy",
-        "rename n{} to n{}", "copy n{} to d{}", "delete *.txt", "open the log", "help", "nonsense {}"]
+        "rename n{} to n{}", "copy n{} to d{}", "delete *.txt", "open the log", "help", "nonsense {}", "use the joker theme", "turn on the night light", "what is {}*3"]
 COMMANDS = ["ls", "ps", "help", "run busy", "run about", "echo hello > n{}.txt", "cat n{}.txt", "find n",
             "mkdir d{}", "rm n{}.txt", "cd d{}", "cd", "free", "cp n{}.txt m{}.txt", "edit n{}.txt", "clear"]
 KEYS = ["a", "b", "x", "spc", "ret", "ret", "tab", "tab", "shift-tab", "esc", "up", "down", "left", "right", "home", "end",
         "pgup", "pgdn", "backspace", "delete", "f2", "f6", "alt-tab", "alt-shift-tab", "alt-f4", "alt-f7", "alt-f8",
         "alt-up", "alt-down", "alt-left", "alt-right", "ctrl-esc", "ctrl-spc", "ctrl-c", "ctrl-s", "ctrl-z", "ctrl-n",
-        "ctrl-w", "ctrl-k", "meta_l", "caps_lock"]
+        "ctrl-w", "ctrl-k", "ctrl-a", "ctrl-v", "ctrl-x", "ctrl-y", "shift-down", "shift-right", "alt-m", "alt-s", "ctrl-shift-esc", "shift-delete", "meta_l", "caps_lock"]
 
 
 class Failure(Exception):

@@ -338,3 +338,81 @@ fn random_suggestions_stay_at_home() {
         }
     }
 }
+
+#[test]
+fn sums() {
+    use vos_rules::calc::{asked, evaluate, write, Wrong};
+    for (sum, is) in [
+        ("12*7", "84"), ("0.1+0.2", "0.3"), ("50 + 10%", "55"), ("50 - 10%", "45"), ("15% of 80", "12"), ("200 * 5%", "10"),
+        ("2+3*4", "14"), ("(2+3)*4", "20"), ("2(3+4", "14"), ("-2^2", "-4"), ("2^-1", "0.5"), ("2^3^2", "512"), ("2^0.5", "1.41421356237"),
+        ("sqrt 2", "1.41421356237"), ("sqrt(144)+1", "13"), ("the square root of 81", "9"), ("sin(pi/2)", "1"), ("sin pi", "0"),
+        ("cos(0)", "1"), ("ln(e)", "1"), ("log 1000", "3"), ("exp 1", "2.71828182846"), ("abs(-4)", "4"), ("round 2.5", "3"),
+        ("3 times 4", "12"), ("10 divided by 4", "2.5"), ("7 multiplied by 6", "42"), ("3 squared", "9"), ("1,250,000/2", "625000"),
+        ("1/3", "0.333333333333"), ("2/3", "0.666666666667"), ("10^20", "1e20"), ("1e20*1", "1e20"), ("1/10^9", "1e-9"), ("2 pi", "6.28318530718"),
+        ("999999999999*10", "9999999999990"), ("123456789*1000", "123456789000"), ("5-5", "0"), ("1.50*2", "3"), ("100000*3", "300000"),
+    ] {
+        assert_eq!(evaluate(sum).map(write), Ok(is.to_string()), "{sum}");
+    }
+    for (sum, wrong) in [
+        ("1/0", Wrong::ByZero), ("sqrt(-1)", Wrong::NoAnswer), ("10^400", Wrong::TooLarge), ("ln 0", Wrong::NoAnswer), ("", Wrong::Unfinished),
+        ("2+", Wrong::Unfinished), ("2 3", Wrong::Unfinished), ("1.2.3", Wrong::Unfinished), ("1,2", Wrong::Unfinished), ("2)", Wrong::Unfinished), ("hello", Wrong::Unfinished),
+    ] {
+        assert_eq!(evaluate(sum), Err(wrong), "{sum}");
+    }
+    // Deep, long and random sums end, and never panic.
+    assert!(evaluate(&"(".repeat(400)).is_err() && evaluate(&"2^".repeat(200)).is_err() && evaluate(&"-".repeat(400)).is_err());
+    let mut x = 1u64;
+    for _ in 0..200_000 {
+        let s: String = (0..12).map(|_| {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ["1", "2.5", "+", "-", "*", "/", "^", "%", "(", ")", "sqrt ", "ln ", "9", "0", " "][(x >> 33) as usize % 15]
+        }).collect();
+        let _ = evaluate(&s).map(write);
+    }
+    // Against the functions of the host.
+    for i in 1..2000 {
+        let v = i as f64 * 0.37;
+        let near = |a: f64, b: f64| assert!((a - b).abs() <= 1e-12 * b.abs().max(1.0), "{v}: {a} {b}");
+        near(evaluate(&format!("sqrt {v}")).unwrap(), v.sqrt());
+        near(evaluate(&format!("sin {v}")).unwrap(), v.sin());
+        near(evaluate(&format!("ln {v}")).unwrap(), v.ln());
+        near(evaluate(&format!("exp({v}/100)")).unwrap(), (v / 100.0).exp());
+    }
+    assert_eq!(ask("what is 12*7?").say, ["12*7 = 84"]);
+    assert_eq!(ask("how much is 1/0").say, ["Nothing can be divided by zero."]);
+    for no in ["what is running", "what time is it", "12", "open 2", "what is 5"] {
+        assert_eq!(asked(no), None, "{no}");
+    }
+}
+
+#[test]
+fn settings_in_words() {
+    let set = |words: &str| ask(words).steps.iter().map(|s| format!("{} {}", s.kind, s.args.join("="))).collect::<Vec<_>>().join(", ");
+    for (words, is) in [
+        ("use the joker theme", "theme=joker"), ("switch to red hood", "theme=red hood"), ("change the theme to Noir", "theme=noir"),
+        ("set brightness to 60%", "brightness=60"), ("make it darker", "brightness=85"), ("dim the screen", "brightness=85"),
+        ("turn on the night light", "night-light=50"), ("turn night light off", "night-light=0"), ("set the night light to 30", "night-light=30"),
+        ("disable animations", "animations=off"), ("turn off notifications", "do-not-disturb=on"), ("turn on do not disturb", "do-not-disturb=on"),
+        ("enable notifications", "do-not-disturb=off"), ("show seconds", "clock-seconds=on"), ("hide the seconds", "clock-seconds=off"),
+        ("use the 12-hour clock", "clock=12-hour"), ("make the mouse faster", "pointer-speed=7"), ("turn off the language model", "ai-model=off"),
+    ] {
+        assert_eq!(set(words), format!("{SET} {is}"), "{words}");
+    }
+    assert_eq!(set("restart"), format!("{POWER} restart"));
+    assert_eq!(set("please shut down the computer"), format!("{POWER} off"));
+    assert_eq!(set("turn off vos"), format!("{POWER} off"));
+    assert_eq!(set("use batcave and open the calculator"), format!("{SET} theme=batcave, {OPEN} calculator="));
+    assert_eq!(set("show settings"), format!("{OPEN} settings="));
+    // Not about settings, or not clear.
+    for words in ["turn off", "restart busy", "set a table", "set brightness to 5", "change the theme", "make it brighter", "set the clock"] {
+        assert!(ask(words).steps.is_empty(), "{words}: {:?}", ask(words));
+    }
+    assert_eq!(ask("make a folder called joker").steps[0].kind, NEW_FOLDER);
+    assert_eq!(ask("find notifications").steps[0].kind, FIND);
+
+    let suggest = |s: &[&str]| suggested(&[s.iter().map(|s| s.to_string()).collect()], &disk()).steps.len();
+    assert_eq!(suggest(&["set", "theme", "noir"]), 1);
+    for bad in [["set", "ai-model", "on"], ["set", "ai-sharing", "on"], ["set", "theme", "x"], ["set", "x", "on"], ["set", "brightness", "0"], ["power", "off", ""]] {
+        assert_eq!(suggest(&bad), 0, "{bad:?}");
+    }
+}

@@ -18,21 +18,22 @@ vos::main!(main);
 const PAD: i32 = 10;
 const ROW: i32 = 18;
 const KEEP: usize = 1000;
-/// Most that `cat`, `cp` and a program's output to a file may handle.
+/// Most that `cat` and a program's output to a file may handle.
 const MAX_FILE: usize = 1 << 20;
 const POLL_US: u64 = 30_000;
 
-const HELP: [(&str, &str); 24] = [
+const HELP: [(&str, &str); 25] = [
     ("help", "this list"),
-    ("ls [folder]", "list files"),
+    ("ls [-a] [folder]", "list files, with -a hidden ones too"),
     ("cd folder", "go to a folder"),
     ("pwd", "where you are"),
     ("cat file", "show a file"),
     ("echo words", "repeat words"),
     ("mkdir folder", "create a folder"),
-    ("rm file ...", "delete files or empty folders"),
+    ("rm file ...", "delete files or empty folders for good"),
+    ("trash file ...", "put files in the trash"),
     ("mv old new", "move or rename"),
-    ("cp old new", "copy a file"),
+    ("cp old new", "copy a file or a folder"),
     ("find word [folder]", "find files by name"),
     ("ps", "programs that are running"),
     ("kill number", "stop a program"),
@@ -55,6 +56,11 @@ struct Term {
     size: (i32, i32),
     /// Rows scrolled back from the end.
     back: usize,
+    /// The first row that shows.
+    first: usize,
+    /// What is selected with the mouse: row and column where it began, and ends.
+    marked: Option<((usize, usize), (usize, usize))>,
+    dragging: bool,
     input: Field,
     history: Vec<String>,
     recall: usize,
@@ -88,6 +94,9 @@ fn main(_: usize, _: &[u8]) -> u32 {
         lines: Vec::new(),
         size: (660, 384),
         back: 0,
+        first: 0,
+        marked: None,
+        dragging: false,
         input: Field::default(),
         history: Vec::new(),
         recall: 0,
@@ -170,6 +179,7 @@ impl Term {
         }
         if self.lines.len() > KEEP {
             self.lines.drain(..self.lines.len() - KEEP);
+            self.marked = None;
         }
     }
 
@@ -177,7 +187,29 @@ impl Term {
         format!("{}> ", self.at)
     }
 
-    fn draw(&self) -> vos::sys::Result<()> {
+    /// The part of row `i` that is selected.
+    fn marked_in(&self, i: usize) -> Option<(usize, usize)> {
+        let (a, b) = self.marked.map(|(a, b)| (a.min(b), a.max(b)))?;
+        let len = self.lines.get(i)?.0.chars().count();
+        let from = if i == a.0 { a.1.min(len) } else { 0 };
+        let to = if i == b.0 { b.1.min(len) } else { len };
+        ((a.0..=b.0).contains(&i) && from < to).then_some((from, to))
+    }
+
+    fn copy(&mut self) -> bool {
+        let part = |i: usize| self.marked_in(i).map(|(a, b)| self.lines[i].0.chars().skip(a).take(b - a).collect::<String>());
+        let all: Vec<String> = (0..self.lines.len()).filter_map(part).collect();
+        self.marked = None;
+        !all.is_empty() && sys::copy(DESKTOP, &all.join("\n")).is_ok()
+    }
+
+    /// Row and column under the pointer.
+    fn under(&self, e: Event) -> (usize, usize) {
+        let row = self.first + ((e.y - PAD).max(0) / ROW) as usize;
+        (row, ((e.x - PAD + CELL / 2).max(0) / CELL) as usize)
+    }
+
+    fn draw(&mut self) -> vos::sys::Result<()> {
         let mut s = Scene::new();
         let (rows, n) = (self.rows(), self.columns());
         // The line being typed wraps like everything else.
@@ -191,9 +223,13 @@ impl Term {
         let typing = if self.child.is_none() { typed.len().max(caret.unwrap_or(0) + 1).div_ceil(n) } else { 0 };
         let total = self.lines.len() + typing;
         let first = total.saturating_sub(rows + self.back);
+        self.first = first;
         for (i, at) in (first..total.min(first + rows)).enumerate() {
             let y = PAD + i as i32 * ROW;
             if let Some((text, colour)) = self.lines.get(at) {
+                if let Some((a, b)) = self.marked_in(at) {
+                    s.fill([PAD + a as i32 * CELL, y, (b - a) as i32 * CELL, ROW], STEEL);
+                }
                 s.text(MONO, text, PAD, y, *colour);
                 continue;
             }
@@ -231,6 +267,15 @@ impl Term {
             event::FOCUS => self.focused = e.code == 1,
             event::CLOSE => self.quit = true,
             event::WHEEL => self.scroll(-3 * e.y as isize),
+            event::PRESS if e.code == 1 => {
+                let at = self.under(e);
+                (self.marked, self.dragging) = (Some((at, at)), true);
+            }
+            event::MOVE if self.dragging => {
+                let at = self.under(e);
+                self.marked = self.marked.map(|(from, _)| (from, at));
+            }
+            event::RELEASE => self.dragging = false,
             event::KEY => self.key(e),
             _ => {}
         }
@@ -245,6 +290,11 @@ impl Term {
         }
         self.back = 0;
         let ctrl = e.mods & CTRL != 0;
+        // With something selected it means copy, and otherwise stop.
+        if ctrl && e.code == 'c' as u32 && self.copy() {
+            return;
+        }
+        self.marked = None;
         if let Some((p, ..)) = &self.child {
             if ctrl && e.code == 'c' as u32 {
                 let _ = sys::kill(*p);
@@ -348,10 +398,12 @@ impl Term {
                 }
                 out.dim("command > file      puts the output in a file");
             }
-            ("ls", [] | [_]) => {
-                let p = path(args.first().unwrap_or(&""));
+            ("ls", [] | [_] | ["-a", _]) => {
+                let all = args.first() == Some(&"-a");
+                let p = path(args.get(all as usize).unwrap_or(&""));
                 match files::list(&p) {
-                    Ok(list) => {
+                    Ok(mut list) => {
+                        list.retain(|(n, _)| all || !n.starts_with('.'));
                         let now = sys::time();
                         for (n, s) in &list {
                             let size = if s.folder != 0 { String::from("-") } else { text::size(s.size) };
@@ -380,6 +432,7 @@ impl Term {
             ("echo", _) => out.say(args.join(" ")),
             ("mkdir", [f]) => check(out, &path(f), files::new_folder(&path(f))),
             ("rm", [_, ..]) => args.iter().for_each(|f| check(out, &path(f), files::remove(&path(f)))),
+            ("trash", [_, ..]) => args.iter().for_each(|f| check(out, &path(f), files::trash(&path(f)).map(drop))),
             ("mv" | "cp", [a, b]) => {
                 let (from, mut to) = (path(a), path(b));
                 // Into a folder, under the same name.
@@ -389,13 +442,9 @@ impl Term {
                 if name == "mv" {
                     let blame = if files::stat(&from).is_ok() { &to } else { &from };
                     check(out, blame, files::rename(&from, &to));
-                } else if files::stat(&to).is_ok() {
-                    check(out, &to, Err(Error::Exists));
                 } else {
-                    match files::read(&from, MAX_FILE) {
-                        Ok(data) => check(out, &to, files::save(&to, &data)),
-                        Err(e) => check(out, &from, Err(e)),
-                    }
+                    let blame = if files::stat(&from).is_ok() { &to } else { &from };
+                    check(out, blame, files::copy(&from, &to));
                 }
             }
             ("find", [word] | [word, _]) => {
@@ -403,6 +452,9 @@ impl Term {
                 let word = word.to_ascii_lowercase();
                 while let Some(folder) = left.pop() {
                     for (n, s) in files::list(&folder).unwrap_or_default() {
+                        if n.starts_with('.') {
+                            continue;
+                        }
                         let p = files::join(&folder, &n);
                         if n.to_ascii_lowercase().contains(&word) {
                             out.say(p.clone());

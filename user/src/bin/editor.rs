@@ -30,6 +30,7 @@ enum Asking {
     Where(bool),
     /// Another program changed the file since it was opened.
     Changed(bool),
+    Find,
 }
 
 /// One change: at `at`, `old` lines were replaced by `new` lines.
@@ -55,6 +56,13 @@ struct App {
     first: usize,
     left: usize,
     undo: Vec<Edit>,
+    redo: Vec<Edit>,
+    /// The other end of what is selected.
+    mark: Option<(usize, usize)>,
+    /// The button of the mouse is down.
+    dragging: bool,
+    /// What was last looked for.
+    find: String,
     dirty: bool,
     /// The version of the file that this document came from or was saved as.
     seen: Option<u32>,
@@ -76,6 +84,10 @@ fn main(_: usize, arg: &[u8]) -> u32 {
         first: 0,
         left: 0,
         undo: Vec::new(),
+        redo: Vec::new(),
+        mark: None,
+        dragging: false,
+        find: String::new(),
         dirty: false,
         seen: None,
         note: None,
@@ -198,6 +210,10 @@ impl App {
         let Some((mut d, what)) = self.dialog.take() else { return };
         match (what, button) {
             (_, 0) => {}
+            (Asking::Find, _) => {
+                self.find = d.field.as_ref().map_or(String::new(), |f| f.text());
+                self.find_next();
+            }
             (Asking::Unsaved, 1) => self.done = true,
             (Asking::Unsaved, _) => self.save(true, false),
             (Asking::Changed(close), _) => self.save(close, true),
@@ -233,6 +249,7 @@ impl App {
     fn replace(&mut self, at: usize, n: usize, new: Vec<Vec<char>>, typing: bool) {
         let count = new.len();
         let old: Vec<_> = self.lines.splice(at..at + n, new).collect();
+        self.redo.clear();
         let joins = |u: &Edit| typing && u.typing && u.at == at && u.new == 1 && n == 1 && count == 1;
         if !self.undo.last().is_some_and(joins) {
             if self.undo.len() == UNDO {
@@ -249,11 +266,103 @@ impl App {
     }
 
     fn undo(&mut self) {
-        let Some(u) = self.undo.pop() else { return };
-        self.lines.splice(u.at..u.at + u.new, u.old);
-        (self.row, self.col) = u.caret;
+        if let Some(u) = self.undo.pop() {
+            let back = self.turn_back(u);
+            self.redo.push(back);
+        }
+    }
+
+    fn redo(&mut self) {
+        if let Some(u) = self.redo.pop() {
+            let back = self.turn_back(u);
+            self.undo.push(back);
+        }
+    }
+
+    /// Take a change back. Returns the change that makes it again.
+    fn turn_back(&mut self, u: Edit) -> Edit {
+        let new = u.old.len();
+        let old = self.lines.splice(u.at..u.at + u.new, u.old).collect();
+        let back = Edit { at: u.at, old, new, caret: (self.row, self.col), typing: false };
+        let row = u.caret.0.min(self.lines.len() - 1);
+        (self.row, self.col) = (row, u.caret.1.min(self.lines[row].len()));
         self.want = self.col;
+        self.mark = None;
         self.set_dirty(true);
+        back
+    }
+
+    /// What is selected, from where to where.
+    fn selection(&self) -> Option<((usize, usize), (usize, usize))> {
+        let (m, here) = (self.mark?, (self.row, self.col));
+        (m != here).then(|| (m.min(here), m.max(here)))
+    }
+
+    fn selected(&self) -> Option<String> {
+        let ((r, c), (r2, c2)) = self.selection()?;
+        let mut s = String::new();
+        for i in r..=r2 {
+            let l = &self.lines[i];
+            let from = if i == r { c } else { 0 };
+            let to = if i == r2 { c2 } else { l.len() };
+            s.extend(&l[from..to]);
+            if i < r2 {
+                s.push('\n');
+            }
+        }
+        Some(s)
+    }
+
+    /// Put `text` in the place of what is selected, or at the caret.
+    fn put(&mut self, text: &str) {
+        let here = (self.row, self.col);
+        let ((r, c), (r2, c2)) = self.selection().unwrap_or((here, here));
+        if self.full() && !text.is_empty() || text.len() > MAX_FILE {
+            self.note = Some(String::from("The document has reached the largest size"));
+            return;
+        }
+        let mut new = split(text);
+        let last = new.len() - 1;
+        let col = new[last].len() + if last == 0 { c } else { 0 };
+        new[last].extend_from_slice(&self.lines[r2][c2..]);
+        new[0].splice(0..0, self.lines[r][..c].iter().copied());
+        self.replace(r, r2 - r + 1, new, false);
+        (self.row, self.col, self.want) = (r + last, col, col);
+        self.mark = None;
+    }
+
+    fn copy(&mut self) -> bool {
+        // Without a selection it is the line.
+        let text = self.selected().unwrap_or_else(|| self.lines[self.row].iter().chain(&['\n']).collect());
+        match sys::copy(DESKTOP, &text) {
+            Ok(()) => true,
+            Err(e) => {
+                self.note = Some(format!("Not copied: this {}", why(e)));
+                false
+            }
+        }
+    }
+
+    /// Go to the next place with what is looked for, from the top again if need be.
+    fn find_next(&mut self) {
+        let want: Vec<char> = self.find.to_lowercase().chars().collect();
+        if want.is_empty() {
+            return;
+        }
+        let n = self.lines.len();
+        for k in 0..=n {
+            let i = (self.row + k) % n;
+            let from = if k == 0 { self.col } else { 0 };
+            let line = &self.lines[i];
+            let same = |w: &[char]| w.iter().zip(&want).all(|(a, b)| a.to_ascii_lowercase() == *b);
+            if let Some(at) = line.get(from..).and_then(|l| l.windows(want.len()).position(same)) {
+                self.mark = Some((i, from + at));
+                (self.row, self.col) = (i, from + at + want.len());
+                self.want = self.col;
+                return;
+            }
+        }
+        self.note = Some(format!("There is no \"{}\"", self.find));
     }
 
     fn full(&self) -> bool {
@@ -262,6 +371,10 @@ impl App {
     }
 
     fn insert(&mut self, c: char) {
+        if self.selection().is_some() {
+            self.put("");
+        }
+        self.mark = None;
         if self.full() {
             self.note = Some(String::from("The document has reached the largest size"));
             return;
@@ -285,6 +398,10 @@ impl App {
     }
 
     fn delete_back(&mut self) {
+        if self.selection().is_some() {
+            return self.put("");
+        }
+        self.mark = None;
         if self.col > 0 {
             let mut line = self.lines[self.row].clone();
             line.remove(self.col - 1);
@@ -302,6 +419,10 @@ impl App {
     }
 
     fn delete_ahead(&mut self) {
+        if self.selection().is_some() {
+            return self.put("");
+        }
+        self.mark = None;
         if self.col < self.lines[self.row].len() {
             let mut line = self.lines[self.row].clone();
             line.remove(self.col);
@@ -329,7 +450,9 @@ impl App {
         match e.kind {
             event::SIZE => return self.size = (e.x, e.y),
             event::CLOSE if self.dialog.is_none() => return self.close(),
-            event::CLOSE | event::MOVE | event::RELEASE | event::FOCUS => return,
+            event::RELEASE => return self.dragging = false,
+            event::MOVE if self.dragging && self.dialog.is_none() => return self.point(e),
+            event::CLOSE | event::MOVE | event::FOCUS => return,
             _ => {}
         }
         if let Some((d, _)) = &mut self.dialog {
@@ -341,6 +464,14 @@ impl App {
         self.note = None;
         let ctrl = e.mods & CTRL != 0;
         let len = self.lines[self.row].len();
+        let moves = matches!(e.code, key::UP | key::DOWN | key::LEFT | key::RIGHT | key::HOME | key::END | key::PAGE_UP | key::PAGE_DOWN);
+        if e.kind == event::KEY && moves {
+            if e.mods & SHIFT != 0 {
+                self.mark = self.mark.or(Some((self.row, self.col)));
+            } else {
+                self.mark = None;
+            }
+        }
         match (e.kind, e.code) {
             (event::KEY, c) if ctrl => match c as u8 as char {
                 _ if c == key::HOME => (self.row, self.col, self.want) = (0, 0, 0),
@@ -351,13 +482,32 @@ impl App {
                 _ if c > 0x7f => {}
                 's' => self.save(false, false),
                 'z' => self.undo(),
-                'w' => self.close(),
-                'k' => {
-                    // Cut the whole line away.
-                    let last = self.lines.len() == 1;
-                    self.replace(self.row, 1, if last { alloc::vec![Vec::new()] } else { Vec::new() }, false);
-                    self.to_row(self.row);
+                'y' => self.redo(),
+                'c' => drop(self.copy()),
+                'x' => {
+                    if self.copy() {
+                        if self.selection().is_some() {
+                            self.put("");
+                        } else {
+                            self.cut_line();
+                        }
+                    }
                 }
+                'v' => match sys::paste(DESKTOP) {
+                    Ok(t) if t.is_empty() => self.note = Some(String::from("The clipboard is empty")),
+                    Ok(t) => self.put(&t),
+                    Err(_) => {}
+                },
+                'a' => {
+                    self.mark = Some((0, 0));
+                    self.want = usize::MAX;
+                    self.to_row(usize::MAX);
+                    self.want = self.col;
+                }
+                'f' => self.dialog = Some((Dialog::input(icon::EDITOR, "Find", &self.find, "Find next"), Asking::Find)),
+                'g' => self.find_next(),
+                'w' => self.close(),
+                'k' => self.cut_line(),
                 _ => {}
             },
             (event::KEY, key::UP) => self.to_row(self.row.saturating_sub(1)),
@@ -382,19 +532,58 @@ impl App {
                 }
                 self.want = self.col;
             }
+            (event::KEY, key::ESCAPE) => self.mark = None,
+            (event::KEY, c) if c == key::F1 + 2 => self.find_next(),
             (event::KEY, key::ENTER) => self.insert('\n'),
             (event::KEY, key::TAB) => (0..4 - self.col % 4).for_each(|_| self.insert(' ')),
             (event::KEY, key::BACKSPACE) => self.delete_back(),
             (event::KEY, key::DELETE) => self.delete_ahead(),
             (event::KEY, c @ 0x20..=0x7e) => self.insert(c as u8 as char),
-            (event::WHEEL, _) => self.to_row(self.row.saturating_add_signed(3 * e.y as isize)),
+            (event::WHEEL, _) => {
+                self.mark = None;
+                self.to_row(self.row.saturating_add_signed(3 * e.y as isize));
+            }
             (event::PRESS, 1) => {
-                let row = self.first + (e.y.max(0) / ROW) as usize;
-                self.want = self.left + ((e.x - GUTTER - 6 + CELL / 2).max(0) / CELL) as usize;
-                self.to_row(row);
-                self.want = self.col;
+                if e.mods & SHIFT != 0 {
+                    self.mark = self.mark.or(Some((self.row, self.col)));
+                }
+                self.point(e);
+                if e.mods & SHIFT == 0 {
+                    self.mark = Some((self.row, self.col));
+                }
+                self.dragging = true;
+                if e.mods & DOUBLE != 0 {
+                    self.select_word();
+                }
             }
             _ => {}
+        }
+    }
+
+    /// Take the whole line away.
+    fn cut_line(&mut self) {
+        let last = self.lines.len() == 1;
+        self.replace(self.row, 1, if last { alloc::vec![Vec::new()] } else { Vec::new() }, false);
+        self.mark = None;
+        self.to_row(self.row);
+    }
+
+    /// Put the caret where the pointer is.
+    fn point(&mut self, e: Event) {
+        let row = (self.first as i32 + e.y.div_euclid(ROW)).max(0) as usize;
+        self.want = self.left + ((e.x - GUTTER - 6 + CELL / 2).max(0) / CELL) as usize;
+        self.to_row(row);
+        self.want = self.col;
+    }
+
+    fn select_word(&mut self) {
+        let line = &self.lines[self.row];
+        let word = |c: &char| c.is_alphanumeric() || *c == '_';
+        let from = line[..self.col].iter().rposition(|c| !word(c)).map_or(0, |i| i + 1);
+        let to = line[self.col..].iter().position(|c| !word(c)).map_or(line.len(), |i| self.col + i);
+        if from < to {
+            self.mark = Some((self.row, from));
+            (self.col, self.want, self.dragging) = (to, to, false);
         }
     }
 
@@ -409,6 +598,14 @@ impl App {
             let here = i == self.row;
             if here {
                 s.round([GUTTER - 2, y, w - GUTTER - 10, ROW], 4, SLATE);
+            }
+            if let Some((a, b)) = self.selection().filter(|(a, b)| (a.0..=b.0).contains(&i)) {
+                let from = if i == a.0 { a.1 } else { 0 };
+                // An end of line that is selected shows as half a character.
+                let to = if i == b.0 { b.1 } else { line.len() };
+                let end = if i < b.0 { CELL / 2 } else { 0 };
+                let x = |c: usize| c.saturating_sub(self.left).min(columns) as i32 * CELL;
+                s.fill([GUTTER + 6 + x(from), y, x(to) - x(from) + end, ROW], STEEL);
             }
             let number = format!("{}", i + 1);
             s.label(MONO, &number, [0, y, GUTTER - 8, ROW], RIGHT, if here { ICE } else { FOG });
@@ -439,7 +636,11 @@ impl App {
         };
         let strong = self.note.is_some();
         s.label(LABEL, state, [12, y, w - 200, STATUS], LEFT, if strong { SIGNAL } else { FOG });
-        let place = format!("Line {}, column {}", self.row + 1, self.col + 1);
+        let place = match self.selection() {
+            Some((a, b)) if a.0 == b.0 => format!("{} selected", b.1 - a.1),
+            Some((a, b)) => format!("{} lines selected", b.0 - a.0 + 1),
+            None => format!("Line {}, column {}", self.row + 1, self.col + 1),
+        };
         s.label(LABEL, &place, [w - 192, y, 180, STATUS], RIGHT, FOG);
         if let Some((d, _)) = &mut self.dialog {
             d.draw(&mut s, w, h);

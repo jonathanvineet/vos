@@ -121,7 +121,8 @@ pub mod event {
     /// `code` is a character or one of `key`. Sent when pressed or repeating.
     pub const KEY: u32 = 1;
     /// A button went down at `x`, `y`: `code` is 1 left, 2 right, 4 middle, and
-    /// `y`, `x` are in the body. `mods` has `DOUBLE` for a second quick click.
+    /// `y`, `x` are in the body. `mods` has `DOUBLE` for a second quick click,
+    /// and the keys that are held.
     pub const PRESS: u32 = 2;
     pub const RELEASE: u32 = 3;
     /// The pointer moved. `code` is the buttons held.

@@ -5,7 +5,7 @@
 
 use crate::io::{inb, inw, outb, outw};
 use crate::{files, limine, log, sched};
-use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 /// How to switch off: port, value, second port or 0, second value. 0 if unknown.
 static SWITCH: AtomicU64 = AtomicU64::new(0);
@@ -75,13 +75,20 @@ pub unsafe fn prepare() {
     log!("power: {}", if found().is_some() { "can switch the machine off" } else { "no way to switch off was found" });
 }
 
+static TOLD: AtomicBool = AtomicBool::new(false);
+
 /// Save everything, then switch off or start again. Waits for files, so not for the
 /// desktop itself: see `leave`.
 fn end(restart: bool) {
+    crate::settings::settle();
     let saved = files::with(|fs| fs.commit());
     log!("power: {}, files {}", if restart { "restart" } else { "off" }, if saved.is_ok() { "saved" } else { "NOT saved" });
+    // Tell the user once. A disk that failed goes on failing, so then it is up to them.
+    if saved.is_err() && !TOLD.swap(true, Relaxed) {
+        return crate::desktop::stayed_on(false);
+    }
     if cfg!(feature = "soak") {
-        return; // The test presses anything, and goes on.
+        return crate::desktop::stayed_on(true); // The test presses anything, and goes on.
     }
     unsafe {
         if restart {
@@ -115,7 +122,7 @@ fn end(restart: bool) {
         }
     }
     sched::sleep_ms(1000);
-    crate::desktop::stayed_on(restart);
+    crate::desktop::stayed_on(true);
 }
 
 extern "C" fn thread(restart: usize) {

@@ -191,8 +191,10 @@ impl Desk {
         if let Some(restart) = LEAVE.lock().take() {
             self.leave(restart);
         }
-        if STAYED.swap(false, Ordering::Relaxed) {
+        let stayed = STAYED.lock().take();
+        if let Some(saved) = stayed {
             let why = match &self.leaving {
+                _ if !saved => "The disk did not take your last changes. Ask again to leave anyway.",
                 Some(Leaving { restart: true, .. }) => "This computer did not start again by itself.",
                 _ => "Everything is saved. You can switch the computer off.",
             };

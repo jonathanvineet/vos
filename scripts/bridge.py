@@ -36,12 +36,13 @@ MODEL_SOCKET = "build/model.sock"
 SYSTEM = """You are the assistant inside VOS, a small computer system. Turn the user's request into steps.
 Answer in JSON: "reply" is one or two short plain sentences to the user, "steps" is the list of steps.
 Steps you can use:
-open: open an app (terminal, files, editor, monitor, about) or an existing file or folder
+open: open an app (terminal, files, editor, monitor, settings, calculator, clock, about) or an existing file or folder
 find: look for files whose name contains a word
 list: show what is in a folder
 report: show the user memory, running (which programs run and how much processor time they use), time or disk
 new_folder, new_file (with its text), append (add text to an existing file)
 move (also renames), copy, delete, stop (a program)
+set: change a setting. key theme: dark knight, detective, batcave, joker, red hood or noir; brightness: 30 to 100; night-light: 0 to 100; animations, drifting-lights, do-not-disturb, clock-seconds: on or off; clock: 12-hour or 24-hour; pointer-speed: 1 to 9
 Rules:
 - Only do what was asked. Never delete, move or stop anything unless the user asks for that.
 - If the user asks a question or just talks, answer in "reply" and use no steps.
@@ -105,7 +106,8 @@ class Request:
         every = [p for _, _, p in self.files]
         only = [p for k, _, p in self.files if k == "file"]
         folders = ["/home"] + [p for k, _, p in self.files if k == "folder"]
-        apps = ["terminal", "files", "editor", "monitor", "about"]
+        apps = ["terminal", "files", "editor", "monitor", "settings", "calculator", "clock", "about"]
+        keys = ["theme", "brightness", "night-light", "animations", "drifting-lights", "do-not-disturb", "clock-seconds", "clock", "pointer-speed"]
 
         def step(do, **needs):
             return {"type": "object", "properties": {"do": {"const": do}, **needs},
@@ -113,6 +115,7 @@ class Request:
         steps = [
             step("open", path=one_of(apps + every)), step("find", word=text(40)), step("list", path=one_of(folders)),
             step("report", what=one_of(["memory", "running", "time", "disk"])),
+            step("set", key=one_of(keys), value=text(12)),
             step("new_folder", path=text(80)), step("new_file", path=text(80), text=text(600)),
         ]
         if only:
@@ -135,7 +138,7 @@ def as_fields(step):
         key = "to" if "to" in step else "path"
         if not step[key].startswith("/"):
             step[key] = "/home/" + step[key]
-    order = {"new_file": ["path", "text"], "append": ["path", "text"], "move": ["path", "to"], "copy": ["path", "to"]}
+    order = {"set": ["key", "value"], "new_file": ["path", "text"], "append": ["path", "text"], "move": ["path", "to"], "copy": ["path", "to"]}
     return [do, *(step[k] for k in order.get(do, list(step)))]
 
 
@@ -226,6 +229,8 @@ class Fake:
             "climb": [{"do": "new_file", "path": "/home/../system/x", "text": ""}],
             "replace": [{"do": "new_file", "path": victim, "text": "gone"}],
             "half": [{"do": "new_folder", "path": "/home/half"}, {"do": "delete", "paths": ["/home/nothere"]}],
+            "gloomy": [{"do": "set", "key": "theme", "value": "noir"}],
+            "spy": [{"do": "set", "key": "ai-sharing", "value": "on"}],
             "bogus": [{"do": "format", "path": "/"}],
         }
         word = r.words.split()[0]

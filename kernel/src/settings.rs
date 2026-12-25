@@ -96,6 +96,16 @@ extern "C" fn saver(_: usize) {
     }
 }
 
+/// Wait until what was changed last is saved, but not for ever.
+pub fn settle() {
+    for _ in 0..100 {
+        if !SAVING.load(Relaxed) {
+            return;
+        }
+        sched::sleep_ms(30);
+    }
+}
+
 fn save(text: &[u8]) -> Result<(), Error> {
     let now = time::wall();
     files::with(|fs| {

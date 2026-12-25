@@ -91,8 +91,10 @@ pub mod call {
     pub const NOTIFY: u64 = 35;
     /// (system, number, 1 for a smaller share of the processor or 0)
     pub const PRIORITY: u64 = 36;
+    /// (folder, *[u64; 2]) fills in the size of the disk and what is free on it
+    pub const SPACE: u64 = 37;
     /// One more than the highest number.
-    pub const COUNT: u64 = 37;
+    pub const COUNT: u64 = 38;
 }
 
 /// Why a call failed. Returned negated.

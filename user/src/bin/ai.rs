@@ -29,6 +29,9 @@ const THINKING_US: u64 = 55_000_000;
 struct Machine;
 
 impl World for Machine {
+    fn setting(&self, which: usize) -> i32 {
+        sys::settings(SYSTEM).map_or(setting::ALL[which].default, |s| s[which])
+    }
     fn list(&self, folder: &str) -> Option<Vec<Found>> {
         let all = files::list(folder).ok()?;
         // Not what begins with a dot: the trash, and files being saved.

@@ -79,10 +79,15 @@ true. It can only suggest. You see every change first, as always.
 | F6 | move between window, plan, intent bar and dock |
 | Esc | close, or the safe answer |
 
-Apps: **Terminal** (type `help`), **Files**, **Editor** (Ctrl+S saves, Ctrl+Z
-undoes, Ctrl+K cuts a line), **Task manager**
+Apps: **Terminal** (type `help`), **Files** (Delete puts things in the
+trash, Ctrl+Z brings them back, Space looks inside, Shift+Delete deletes for good),
+**Editor** (Ctrl+S saves, Ctrl+Z undoes, Ctrl+Y redoes, Ctrl+F finds, Ctrl+K cuts a
+line), **Calculator**, **Clock** (calendar, stopwatch, timer), **Task manager**
 (ends or slows down a program), **Settings** (type to search them), **About VOS**. In
 the terminal, `settings` lists what can be set and `set theme joker` sets it.
+
+Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste everywhere, also files. In the terminal,
+select with the mouse and press Ctrl+C.
 
 Switch VOS off with the emblem at the top left. It asks about unsaved work.
 
@@ -102,7 +107,6 @@ Apps can change files in `/home` and only look at the rest.
 - Read what is in your files to answer a question, or remember what you asked
   before. Each request stands on its own.
 - Network, sound, USB, printing, more than one processor core.
-- Copy and paste, or selecting text.
 - Letters outside plain English ones.
 - Show the time in your time zone by itself: it shows the clock it is given. Settings
   can shift it.

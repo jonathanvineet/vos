@@ -10,10 +10,13 @@
 extern crate alloc;
 
 pub mod bridge;
+pub mod calc;
+mod set;
 
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use vos_abi::setting;
 use vos_abi::plan::{step, MAX_CONTENT, MAX_PATHS, MAX_STEPS, MAX_STEP_PATH};
 
 /// What the planner can see.
@@ -24,6 +27,10 @@ pub trait World {
     fn now(&self) -> u64;
     /// Number and name of each program that may be stopped.
     fn programs(&self) -> Vec<(u64, String)>;
+    /// What a setting is now.
+    fn setting(&self, which: usize) -> i32 {
+        setting::ALL[which].default
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -53,7 +60,7 @@ const HOME: &str = "/home";
 /// Files looked at in one search. The disk holds no more than this.
 const MAX_LOOK: usize = 5000;
 
-const HELP: [&str; 9] = [
+const HELP: [&str; 11] = [
     "Here is what I understand without a model:",
     "  open terminal, open plan.txt, show the log",
     "  find rope, list Documents",
@@ -62,11 +69,20 @@ const HELP: [&str; 9] = [
     "  move plan.txt to trips, rename plan.txt to list.txt, copy a.txt to b.txt",
     "  delete plan.txt, delete all txt files older than 30 days",
     "  stop busy, what is running, how much memory is used, what time is it",
+    "  use the joker theme, turn on the night light, set brightness to 60",
+    "  what is 12*7, 15% of 80, sqrt 2, restart, shut down",
     "Join them with \"then\". I show a plan before changing anything.",
 ];
 
 /// Plan what `words` ask for.
 pub fn plan(words: &str, world: &dyn World) -> Answer {
+    if let Some(sum) = calc::asked(words) {
+        let line = match calc::evaluate(sum) {
+            Ok(v) => format!("{sum} = {}", calc::write(v)),
+            Err(e) => format!("{}.", e.why()),
+        };
+        return Answer { say: alloc::vec![line], ..Answer::default() };
+    }
     let mut p = Planner::new(world, split(words));
     let (say, unclear) = match p.everything() {
         Ok(()) => return Answer { steps: p.steps, ..Answer::default() },
@@ -175,20 +191,24 @@ fn split(words: &str) -> Vec<Token> {
     all
 }
 
-const VERBS: [&str; 33] = [
+const VERBS: [&str; 43] = [
     "open", "start", "launch", "run", "show", "list", "find", "search", "create", "make", "write",
     "add", "append", "delete", "remove", "erase", "move", "put", "rename", "copy", "duplicate", "stop",
     "kill", "end", "close", "quit", "what", "what's", "whats", "how", "which", "tell", "help",
+    "use", "set", "turn", "switch", "change", "enable", "disable", "restart", "reboot", "shut",
 ];
 const POLITE: [&str; 14] = [
     "please", "can", "could", "would", "you", "i", "want", "to", "need", "hey", "now", "also", "just", "vos",
 ];
-const APPS: [(&str, &[&str]); 5] = [
+const APPS: [(&str, &[&str]); 8] = [
     ("terminal", &["terminal", "shell", "command line", "console"]),
     ("files", &["files", "file browser", "file manager"]),
     ("editor", &["editor", "text editor"]),
     ("monitor", &["monitor", "system monitor", "task manager"]),
     ("about", &["about", "about vos"]),
+    ("settings", &["settings", "preferences", "control panel", "system settings"]),
+    ("calculator", &["calculator", "calc"]),
+    ("clock", &["clock", "stopwatch", "timer", "calendar", "alarm"]),
 ];
 
 struct Planner<'a> {
@@ -253,6 +273,7 @@ impl<'a> Planner<'a> {
                 let c: Vec<Token> = paths.iter().map(|p| theirs(p)).collect();
                 self.delete(&c)
             }
+            ["set", key, value] => self.set_suggested(key, value),
             ["stop", program] => self.stop(&[theirs(program)]),
             _ => ask("It asked for something that does not exist.".to_string()),
         }
@@ -314,6 +335,9 @@ impl<'a> Planner<'a> {
 
     fn clause(&mut self, c: &[Token]) -> Plan<()> {
         let rest = &c[1..];
+        if self.power(c)? || self.setting(c)? {
+            return Ok(());
+        }
         match word(&c[0]) {
             "help" => Err(Trouble::Help),
             "open" | "start" | "launch" | "run" => self.open(rest),
@@ -503,6 +527,11 @@ impl<'a> Planner<'a> {
     }
 
     fn question(&mut self, c: &[Token]) -> Plan<()> {
+        // "show the calculator"
+        let said = phrase(strip(&c[1..], &["me", "the", "my"])).to_ascii_lowercase();
+        if word(&c[0]) == "show" && APPS.iter().any(|(_, n)| n[1..].contains(&said.as_str()) || n[0] == said && said != "files") {
+            return self.open(&c[1..]);
+        }
         let has = |list: &[&str]| c.iter().any(|t| is_one_of(t, list));
         let report = if has(&["memory", "ram"]) {
             "memory"

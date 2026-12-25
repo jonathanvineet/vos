@@ -175,6 +175,13 @@ pub fn stat(h: Handle) -> Result<Stat> {
     Ok(s)
 }
 
+/// Size of the disk that a folder is on, and what is free on it.
+pub fn disk(folder: Handle) -> Result<(u64, u64)> {
+    let mut s = [0u64; 2];
+    call5(call::SPACE, folder.0 as u64, s.as_mut_ptr() as u64, 0, 0, 0)?;
+    Ok((s[0], s[1]))
+}
+
 /// The entry after `entry`, by name. Start with `first_entry()`.
 pub fn next(folder: Handle, entry: &mut Entry) -> Result<bool> {
     call5(call::NEXT, folder.0 as u64, entry as *mut Entry as u64, 0, 0, 0).map(|n| n != 0)

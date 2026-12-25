@@ -15,7 +15,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-KEYS = {" ": "spc", ".": "dot", "/": "slash", "-": "minus", ",": "comma", ">": "shift-dot"}
+KEYS = {"*": "shift-8", "+": "shift-equal", "=": "equal", "(": "shift-9", "%": "shift-5", " ": "spc", ".": "dot", "/": "slash", "-": "minus", ",": "comma", ">": "shift-dot"}
 
 
 class Failure(Exception):
@@ -152,7 +152,7 @@ def wrong_file(v):
     v.open("files", "Files")
     v.key("o", wait=0.4)
     v.key("ret", wait=0.6)
-    v.key("delete", wait=0.8)
+    v.key("shift-delete", wait=0.8)
     v.key("alt-tab")
     v.type("mv old older")
     time.sleep(5)
@@ -394,6 +394,136 @@ def tasks(v):
     v.never("closed Terminal")
 
 
+def clipboard(v):
+    """Select, copy, cut, paste, undo and redo, and from one app to another."""
+    v.open("editor", "Editor")
+    v.type("alpha")
+    v.type("beta", enter=False)
+    v.key("ctrl-a", "ctrl-c", "ctrl-end", "ctrl-v")  # alpha betaalpha beta
+    v.key("shift-home", "ctrl-x", "ctrl-z", "ctrl-y")  # the last beta goes, comes, goes
+    v.key("z", "ctrl-s", wait=0.4)
+    v.type("clip.txt")
+    time.sleep(1)
+    v.open("terminal", "Terminal")
+    v.type("run hostile nosy")
+    v.key("ctrl-esc")
+    v.type("files")  # so that the terminal is at the back
+    time.sleep(4.5)
+    v.key("alt-tab")
+    v.type("log clip.txt")
+    v.want("[terminal] alpha\n[terminal] betaalpha\n[terminal] z")
+    v.type("log said")
+    v.want("clipboard: Some(Denied) Some(Denied), heard 1")
+    v.type("log ", enter=False)
+    v.key("ctrl-v", "ret")  # what was cut
+    v.type("echo clip.txt", enter=False)
+    v.key("ctrl-c")
+
+
+def trash(v):
+    """Files: delete and undo, copy a folder, move, and empty the trash."""
+    v.open("terminal", "Terminal")
+    for line in ("mkdir box", "mkdir box/in", "echo deep > box/in/a.txt", "echo top > z.txt", "mkdir far"):
+        v.type(line)
+        time.sleep(0.4)
+    v.open("files", "Files")
+    v.key("z", "delete", wait=0.8)
+    v.key("ctrl-z", wait=0.8)
+    v.key("b", "ctrl-c", wait=0.4)
+    v.key("f", "ret", "ctrl-v", wait=0.8)  # a copy of box in far
+    v.key("ctrl-v", wait=0.8)  # and another
+    v.key("backspace", "z", "ctrl-x", wait=0.4)
+    v.key("f", "ret", "ctrl-v", wait=0.8)  # z.txt goes there
+    v.key("backspace", "b", "delete", wait=0.8)
+    v.picture("-1")
+    v.open("terminal", "Terminal", 2)
+    v.type("log far/box copy/in/a.txt".replace("box copy", "box"))
+    v.want("[terminal] deep")
+    v.type("log far/z.txt")
+    v.want("[terminal] top")
+    v.type("ls > list")
+    v.type("log list")
+    v.want("[terminal] far/")
+    v.never("[terminal] box/", "[terminal] z.txt")
+    v.key("alt-tab", wait=0.6)
+    v.click(150, 206)  # the trash
+    v.picture("-2")
+    v.key("ctrl-a", "ret", wait=0.3)
+    v.click(290, 146)  # put it back
+    v.picture("-3")
+    v.key("alt-tab", wait=0.5)
+    v.type("log box/in/a.txt")
+    v.want("[terminal] deep", 2)
+    v.never("stopped working")
+
+
+def sums(v):
+    """The calculator and the ask bar work out the same, and the answer can be pasted."""
+    v.open("calculator", "Calculator")
+    v.type("12*7+16")
+    v.type("/8")  # goes on with the answer
+    v.key("ctrl-c")
+    v.picture()
+    v.open("terminal", "Terminal")
+    v.type("echo ", enter=False)
+    v.key("ctrl-v", wait=0.3)
+    v.type(" > sum.txt")
+    v.type("log sum.txt")
+    v.want("[terminal] 12.5")
+    v.ask("what is 15% of 80")
+    v.want("15% of 80 = 12")
+
+
+def words(v):
+    """Settings change when they are asked for, after the plan is run."""
+    v.ask("use the joker theme")
+    v.want("#1 planned")
+    v.never("theme=", "#1 started")
+    time.sleep(0.8)
+    v.key("ret")
+    v.want("#1 finished")
+    v.want("settings: saved")
+    v.ask("restart")
+    v.run_plan(2)
+    v.want("waiting for an answer")
+    time.sleep(1)
+    v.picture()
+    v.key("ret", wait=0.8)  # the safe answer
+    v.never("desktop: leaving")
+    v.key("alt-t", "down", "ret", wait=0.2)  # changed at the last moment
+    v.ask("restart")
+    v.run_plan(3)
+    v.want("waiting for an answer", 2)
+    time.sleep(1.2)
+    v.key("tab", "ret", wait=0.5)
+    v.want("power: restart, files saved")
+    end = time.time() + 15
+    while v.p.poll() is None:  # -no-reboot turns a restart into the end
+        if time.time() > end:
+            raise Failure("it did not start again")
+        time.sleep(0.1)
+    v.start()
+    v.want("settings: theme is Red Hood")
+    v.want("desktop: ready")
+
+
+def timer(v):
+    """The timer calls although its window is put away."""
+    v.open("clock", "Clock")
+    v.picture("-1")
+    v.key("tab", "spc", wait=0.5)
+    v.key("l", "l", wait=0.5)
+    v.picture("-2")
+    v.key("tab", wait=0.3)
+    v.key(*["left"] * 30, wait=0.06)  # to the shortest, 10 s
+    v.key("spc", wait=0.5)
+    v.picture("-3")
+    v.key("alt-down")
+    v.want("notice from Clock", timeout=15)
+    time.sleep(0.5)
+    v.picture("-4")
+
+
 def title(v):
     """A long title fits on a small screen."""
     v.open("terminal", "Terminal")
@@ -404,7 +534,7 @@ def title(v):
     v.open("about", "About")
 
 
-NORMAL = [history, typing, holding, wrong_file, minimised, twice, second, long_line, caps, frames, launching, again, folder, themes, settings, leaving, tasks]
+NORMAL = [history, typing, holding, wrong_file, minimised, twice, second, long_line, caps, frames, launching, again, folder, themes, settings, leaving, tasks, clipboard, trash, sums, words, timer]
 SETS = {"rogue": [tall], "small": [title, typing]}
 
 

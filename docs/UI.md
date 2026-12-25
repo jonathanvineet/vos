@@ -258,6 +258,12 @@ setting: name, what it does, and at the right a switch, a slider or a choice. It
 at once; there is no Apply. Typing searches all sections. Every setting is one line in
 `abi/src/setting.rs`, which the app, the terminal and the AI service all read.
 
+**Calculator.** Default 520x440. A field for the whole sum, its answer while typing,
+buttons, and earlier sums at the side. The sums are worked out by `rules/src/calc.rs`,
+which the intent bar uses too.
+
+**Clock.** Default 480x460. Time and calendar, stopwatch, timer. The timer notifies.
+
 **System menu.** A press on the emblem, Alt+M or Ctrl+Alt+Delete. Restart and Shut down
 ask first, with the safe answer focused. Then every window is asked to close, so unsaved
 work is asked about, and one that does not listen is ended. Files are on the disk
