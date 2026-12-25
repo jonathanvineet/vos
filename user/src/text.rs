@@ -2,6 +2,7 @@
 
 use alloc::format;
 use alloc::string::String;
+use vos_abi::calendar;
 
 pub fn size(bytes: u64) -> String {
     const UNITS: [&str; 3] = ["KB", "MB", "GB"];
@@ -20,20 +21,6 @@ pub fn size(bytes: u64) -> String {
     } else {
         format!("{} {}", v / 10, UNITS[u])
     }
-}
-
-/// (year, month, day, hour, minute, second) of a time since 1970.
-pub fn calendar(t: u64) -> (u64, u64, u64, u64, u64, u64) {
-    let (days, s) = (t / 86_400, t % 86_400);
-    // Count years from March, so that leap days come last.
-    let z = days + 719_468;
-    let era = z / 146_097;
-    let doe = z % 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
-    (yoe + era * 400 + (m <= 2) as u64, m, d, s / 3600, s / 60 % 60, s % 60)
 }
 
 const MONTHS: [&str; 12] =

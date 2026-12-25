@@ -62,6 +62,17 @@ switches must save that state once user mode exists.
 
     intent -> backend -> plan (typed steps) -> permission check -> run -> log
 
+The service is a process that can read files and list programs, and change
+nothing. The checking, asking, running and logging happen in the kernel
+(`kernel/src/ai.rs`), so none of it depends on the service or a model behaving.
+Steps that only look run at once. A plan that changes something waits for "Run
+plan", and each step that cannot be undone also asks by itself. An approval
+holds only while the files are as they were when it was asked for. A step that
+cannot be written to `/system/actions.log` is not done.
+
+By itself the service may do one thing: give a program that keeps the processor
+busy a lower priority, and take that back. When it stops, all are equal again.
+
 The backend interface is `complete(request) -> plan`. Pilot backends:
 
 1. **Rules.** Built in, always available, handles a fixed set of intents.

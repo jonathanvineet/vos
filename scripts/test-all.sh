@@ -40,7 +40,7 @@ fault() {
 }
 
 PATH="$PATH:/opt/homebrew/opt/rustup/bin"
-if cargo test --release -p vos-fs --target "$(rustc -vV | sed -n 's/^host: //p')" >build/test-fs.log 2>&1; then
+if cargo test --release -p vos-fs -p vos-rules --target "$(rustc -vV | sed -n 's/^host: //p')" >build/test-fs.log 2>&1; then
     echo "ok    filesystem  $(grep -E 'test result: ok. [1-9]' build/test-fs.log)"
 else
     echo "FAIL  filesystem"; tail -20 build/test-fs.log; failed=1
@@ -93,6 +93,12 @@ else
     echo "FAIL  desktop (build)"; failed=1
 fi
 
+if build rogue-ai; then
+    ./scripts/ai-test.sh rogue || failed=1
+else
+    echo "FAIL  ai rogue (build)"; failed=1
+fi
+
 # Last, so build/vos.iso is left as the normal image.
 if build ""; then
     EARLY=(--expect 'exception test passed' --expect 'self-test passed'
@@ -104,6 +110,7 @@ if build ""; then
     check bios --disk build/test-disk.img "${EARLY[@]}" \
         --expect 'blank disk, formatting' "${LATE[@]}" --shot build/boot.png
     ./scripts/apps-test.sh || failed=1
+    ./scripts/ai-test.sh || failed=1
     rm -f build/test-disk.img
     check uefi --uefi "${EARLY[@]}" --expect 'IN MEMORY ONLY' "${LATE[@]}" --shot build/boot-uefi.png
 else

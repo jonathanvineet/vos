@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["abi", "fs", "kernel", "user"]
+members = ["abi", "fs", "kernel", "rules", "user"]
 default-members = ["kernel"]
 
 [profile.release]

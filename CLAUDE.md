@@ -12,7 +12,7 @@ kernel and plays the Gotham boot splash on the framebuffer. The kernel manages
 its own memory, handles the timer, keyboard and mouse, runs preemptive threads,
 runs isolated programs in user mode, keeps files on a virtio disk, and shows a
 desktop with windows and core apps: terminal, files, editor and system monitor.
-The AI service comes next.
+An AI service turns what the user types into plans, by fixed rules so far.
 
 ## Layout
 
@@ -38,6 +38,8 @@ kernel/src/
   pci.rs       finding devices
   window.rs    windows as programs hold them: contents, events, limits
   desktop.rs   window management, dock, launcher, dialogs, pointer
+  desktop/plan.rs  the intent bar and the plan panel
+  ai.rs        checks, asks about, runs and logs what the AI service suggests
   paint.rs     clipped drawing, text styles, damage, the pointer overlay
   sprite.rs    3D models rendered to cached pictures
   marks.rs     small shapes and pointers
@@ -54,6 +56,7 @@ kernel/src/
   mem/         frame allocator, page tables, heap, kernel stacks
   mathx.rs     the float helpers core doesn't provide
 fs/            the filesystem, with host tests
+rules/         the planner that needs no model, with host tests
 abi/           numbers and types shared by the kernel and programs
 user/          the program library (`vos`), and programs in src/bin/
 boot/limine.conf
@@ -109,6 +112,10 @@ exhaustion. The pilot plan and design decisions are in `docs/DESIGN.md`.
   screen.
 - **Apps get their handles from `handles` in `desktop.rs`**, in an order that
   `user/src/files.rs` repeats. An app may change `/home` and read the rest.
+- **The AI service only suggests.** It holds no handle that can change anything.
+  A new kind of step needs a number in `abi/src/plan.rs`, and in `ai.rs` a check,
+  a description in our words, and a decision whether it only looks, changes, or
+  cannot be undone. `rogue.rs` tries to get around all of this.
 - **Do not drop a `Handle` while holding a lock.** Closing one can wake threads
   and free memory.
 - **Kernel memory that programs can cause must be bounded.** The heap has a fixed

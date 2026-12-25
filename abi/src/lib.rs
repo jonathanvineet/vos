@@ -7,6 +7,7 @@
 
 #![no_std]
 
+pub mod plan;
 pub mod ui;
 
 /// System call numbers.
@@ -122,6 +123,40 @@ impl Error {
         ];
         *ALL.iter().find(|e| **e as i64 == code).unwrap_or(&BadCall)
     }
+}
+
+impl Error {
+    /// What went wrong, in words, to follow the name of what it happened to.
+    pub fn why(self) -> &'static str {
+        match self {
+            Error::NotFound => "does not exist",
+            Error::Exists => "already exists",
+            Error::Denied => "cannot be changed: only files under /home can",
+            Error::NotFolder => "is not a folder",
+            Error::IsFolder => "is a folder",
+            Error::NotEmpty => "is not empty",
+            Error::NoSpace => "does not fit: the disk is full",
+            Error::BadName => "is not a usable name",
+            Error::TooBig => "is too large",
+            Error::Limit => "cannot be added: there are too many files",
+            Error::Io => "could not be reached: the disk reported an error",
+            _ => "did not work",
+        }
+    }
+}
+
+/// (year, month, day, hour, minute, second) of a time in seconds since 1970.
+pub fn calendar(t: u64) -> (u64, u64, u64, u64, u64, u64) {
+    let (days, s) = (t / 86_400, t % 86_400);
+    // Count years from March, so that leap days come last.
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z % 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    (yoe + era * 400 + (m <= 2) as u64, m, d, s / 3600, s / 60 % 60, s % 60)
 }
 
 /// What a handle allows its holder to do.

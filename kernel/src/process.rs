@@ -41,6 +41,8 @@ pub struct Process {
     pub windows: Arc<AtomicUsize>,
     /// Microseconds of CPU used so far. The scheduler adds to it.
     pub cpu: AtomicU64,
+    /// It has the LOW priority.
+    low: AtomicBool,
     stopping: AtomicBool,
     end: Lock<End>,
 }
@@ -149,6 +151,29 @@ pub fn list() -> Vec<ProcessInfo> {
     out
 }
 
+pub fn name(id: u64) -> Option<String> {
+    all().iter().find(|p| p.id == id).map(|p| p.name.clone())
+}
+
+/// Give a process a low or its normal priority. Returns its name if that is a
+/// change.
+pub fn set_low(id: u64, low: bool) -> Option<String> {
+    let all = all();
+    let p = all.iter().find(|p| p.id == id)?;
+    let thread = (*p.thread.lock())?;
+    if p.low.swap(low, Ordering::Relaxed) == low {
+        return None;
+    }
+    sched::set_priority(thread, if low { sched::LOW } else { sched::NORMAL });
+    Some(p.name.clone())
+}
+
+pub fn reset_priorities() {
+    for p in all() {
+        set_low(p.id, false);
+    }
+}
+
 /// Stop the process with this number.
 pub fn end(id: u64) -> Result<(), Error> {
     if id == 0 {
@@ -187,6 +212,7 @@ fn build(
         channels: parent.map_or_else(Default::default, |p| p.channels.clone()),
         windows: parent.map_or_else(Default::default, |p| p.windows.clone()),
         cpu: AtomicU64::new(0),
+        low: AtomicBool::new(false),
         stopping: AtomicBool::new(false),
         end: Lock::new(End { status: None, waiters: Vec::new() }),
     };

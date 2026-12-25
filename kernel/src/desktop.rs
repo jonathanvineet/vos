@@ -24,6 +24,8 @@ use alloc::vec::Vec;
 use vos_abi::ui::*;
 use vos_abi::{Error, STATUS_FAULT, STATUS_KILLED};
 
+mod plan;
+
 const BAR: i32 = 28;
 const DOCK: i32 = 72;
 const TITLE: i32 = 28;
@@ -36,7 +38,7 @@ const FRAME_US: u64 = 16_000;
 const DOUBLE_CLICK_US: u64 = 400_000;
 const NOTE_US: u64 = 6_000_000;
 const MAX_NOTES: usize = 32;
-const MAX_INTENT: usize = 60;
+const MAX_INTENT: usize = 300;
 const TURN_FRAMES: usize = 24;
 const TURN_US: u64 = 100_000;
 
@@ -80,6 +82,11 @@ const MAX_REQUESTED: usize = 16;
 /// Apps that programs asked for: which one, and its argument.
 static REQUESTS: Lock<Vec<(usize, Vec<u8>)>> = Lock::new(Vec::new());
 
+/// What the user knows an app as.
+pub fn app_title(program: &str) -> Option<&'static str> {
+    APPS.iter().find(|a| a.program == program).map(|a| a.title)
+}
+
 /// Ask for an app to be opened. Only what the launcher offers can be.
 pub fn request(program: &[u8], arg: Vec<u8>) -> Result<(), Error> {
     let app = APPS.iter().position(|a| a.program.as_bytes() == program).ok_or(Error::NotFound)?;
@@ -121,6 +128,8 @@ impl Win {
 enum Focus {
     Window,
     Bar,
+    /// The buttons of the plan panel.
+    Plan,
     Dock(usize),
     Launcher,
 }
@@ -201,6 +210,8 @@ struct Desk {
     show_history: bool,
     unread: usize,
     intent: String,
+    ai: Option<Arc<crate::ai::View>>,
+    panel: plan::Panel,
     caret: bool,
     /// Which app, what it was asked to open, and its process.
     running: Vec<(usize, Vec<u8>, Arc<Process>)>,
@@ -218,6 +229,7 @@ enum Hover {
     Tile(usize),
     App(usize),
     Button(usize),
+    Plan(usize),
 }
 
 /// The handles an app starts with: console, desktop, its files, all files, and
@@ -257,6 +269,7 @@ pub fn run(fb: &Framebuffer, c: &Canvas, view: &View, fonts: &Type) -> ! {
         }
         d.follow_windows();
         d.follow_programs();
+        d.follow_plan();
         if begin >= next_second {
             next_second = begin + 1_000_000;
             d.every_second();
@@ -264,7 +277,7 @@ pub fn run(fb: &Framebuffer, c: &Canvas, view: &View, fonts: &Type) -> ! {
         if begin >= next_blink {
             next_blink = begin + 500_000;
             d.caret = !d.caret;
-            if d.focus == Focus::Bar || d.launcher.is_some() {
+            if d.focus == Focus::Bar || d.launcher.is_some() || d.planning() {
                 d.damage_text_fields();
             }
         }
@@ -325,6 +338,8 @@ impl Desk {
             show_history: false,
             unread: 0,
             intent: String::new(),
+            ai: None,
+            panel: plan::Panel::default(),
             caret: true,
             running: Vec::new(),
             opened: 0,
@@ -801,6 +816,7 @@ impl Desk {
         }
         match self.focus {
             Focus::Bar => self.key_bar(key, mods),
+            Focus::Plan => self.key_plan(key, mods),
             Focus::Launcher => self.key_launcher(key, mods),
             Focus::Dock(i) => self.key_dock(i, key),
             Focus::Window => {
@@ -826,12 +842,14 @@ impl Desk {
         self.close_launcher();
         self.refocus(|d| {
             d.focus = match d.focus {
-                Focus::Window => Focus::Bar,
+                Focus::Window if d.has_plan() => Focus::Plan,
+                Focus::Window | Focus::Plan => Focus::Bar,
                 Focus::Bar => Focus::Dock(0),
                 _ => Focus::Window,
             }
         });
         self.damage.add(self.dock());
+        self.damage.add(self.panel_rect());
         self.damage.add(rect(0, self.h - DOCK - 40, self.w, 40));
     }
 
@@ -861,23 +879,6 @@ impl Desk {
             Key::Escape => self.answer_crash(0),
             _ => {}
         }
-    }
-
-    fn key_bar(&mut self, key: Key, mods: Mods) {
-        match key {
-            Key::Escape => self.toggle_bar(),
-            Key::Backspace => {
-                self.intent.pop();
-            }
-            Key::Enter if !self.intent.trim().is_empty() => {
-                // Honest until there is an AI service to hand it to.
-                self.intent.clear();
-                self.notify(Icon::Signal, String::from("AI is off"), String::from("It is not part of this version yet."));
-            }
-            Key::Char(c) if !mods.ctrl && !mods.alt && self.intent.len() < MAX_INTENT => self.intent.push(c),
-            _ => {}
-        }
-        self.damage.add(self.dock());
     }
 
     fn key_dock(&mut self, i: usize, key: Key) {
@@ -1052,6 +1053,9 @@ impl Desk {
             self.click = (if double { 0 } else { now }, x, y);
             return self.press(x, y, double);
         }
+        if wheel != 0 && self.crash.is_none() && self.panel_rect().has(x, y) {
+            return self.wheel_plan(wheel as i32);
+        }
         if let Some(i) = self.window_at(x, y).filter(|_| self.crash.is_none()) {
             let b = self.wins[i].body();
             if b.has(x, y) {
@@ -1072,6 +1076,7 @@ impl Desk {
     fn window_at(&self, x: i32, y: i32) -> Option<usize> {
         let over = !self.work().has(x, y)
             || self.launcher.is_some() && self.launcher_rect().has(x, y)
+            || self.panel_rect().has(x, y)
             || self.show_history && self.history_rect().has(x, y)
             || (0..self.notes.len()).any(|i| self.note_rect(i).has(x, y));
         if over {
@@ -1095,6 +1100,9 @@ impl Desk {
         if self.launcher.is_some() && self.launcher_rect().has(x, y) {
             return (0..self.found().len()).find(|&i| self.launcher_tile(i).has(x, y)).map(Hover::App);
         }
+        if self.panel_rect().has(x, y) {
+            return self.plan_button_at(x, y).map(Hover::Plan);
+        }
         if let Some(i) = self.tiles().iter().position(|(_, r)| r.has(x, y)) {
             return Some(Hover::Tile(i));
         }
@@ -1108,6 +1116,7 @@ impl Desk {
             Some(Hover::Tile(_)) => rect(0, self.h - DOCK - 40, self.w, DOCK + 40),
             Some(Hover::App(i)) => self.launcher_tile(i),
             Some(Hover::Button(_)) => self.crash_rect(),
+            Some(Hover::Plan(_)) => self.panel_rect(),
             _ => return,
         };
         self.damage.add(r);
@@ -1136,6 +1145,9 @@ impl Desk {
         if let Some(i) = (0..self.notes.len()).find(|&i| self.note_rect(i).has(x, y)) {
             self.notes.remove(i);
             return self.damage_notes();
+        }
+        if self.panel_rect().has(x, y) {
+            return self.press_plan(x, y);
         }
         if let Some(&(tile, _)) = self.tiles().iter().find(|(_, r)| r.has(x, y)) {
             return self.press_tile(tile);
@@ -1249,7 +1261,7 @@ impl Desk {
         if self.launcher.is_some() {
             self.damage.add(self.launcher_search());
         }
-        if self.focus == Focus::Bar {
+        if self.focus == Focus::Bar || self.planning() {
             self.damage.add(self.bar());
         }
     }
@@ -1271,6 +1283,7 @@ impl Desk {
         self.paint_status(p);
         self.paint_dock(p);
         self.paint_bar(p);
+        self.paint_plan(p);
         if let Some(l) = &self.launcher {
             self.paint_launcher(p, l);
         }
@@ -1380,7 +1393,7 @@ impl Desk {
             let app = title.split(" - ").next().unwrap_or("").trim_start_matches('*');
             p.label(BODY, app.as_bytes(), line(92, 400), LEFT, ICE);
         }
-        p.label(BODY, b"AI: Off", line(self.w - 520, 200), RIGHT, FOG);
+        p.label(BODY, self.ai_status().as_bytes(), line(self.w - 520, 200), RIGHT, FOG);
         p.label(BODY, self.cpu.as_bytes(), line(self.w - 288, 0), LEFT, FOG);
         p.label(BODY, self.memory.as_bytes(), line(self.w - 208, 0), LEFT, FOG);
         p.label(BODY, self.clock.as_bytes(), line(self.w - 116, 100), RIGHT, SIGNAL);
@@ -1425,26 +1438,6 @@ impl Desk {
             if ringed {
                 p.frame(r.inset(-4), 2, SIGNAL);
             }
-        }
-    }
-
-    fn paint_bar(&self, p: &Painter) {
-        let r = self.bar();
-        if r.and(&p.clip).is_empty() {
-            return;
-        }
-        let focused = self.focus == Focus::Bar;
-        p.fill(r, VOID);
-        p.frame(r, if focused { 2 } else { 1 }, if focused { SIGNAL } else { FOG });
-        self.mark(p, Mark::DiamondCrossed, r.x + 22, r.y + 22, FOG);
-        let line = rect(r.x + 44, r.y, r.w - 120, r.h);
-        if self.intent.is_empty() {
-            p.label(INPUT, b"AI is off. Apps still work.", line, LEFT, FOG);
-        } else {
-            p.label(INPUT, self.intent.as_bytes(), line, LEFT, ICE);
-        }
-        if focused && self.caret {
-            p.fill(rect(line.x + width(INPUT, self.intent.len()), r.y + 14, 2, 16), SIGNAL);
         }
     }
 

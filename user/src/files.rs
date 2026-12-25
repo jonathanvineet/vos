@@ -64,22 +64,24 @@ fn with<T>(h: Handle, f: impl FnOnce(Handle) -> Result<T>) -> Result<T> {
     r
 }
 
-fn open(path: &str) -> Result<Handle> {
+/// Run `f` on what is at `path`.
+fn at<T>(path: &str, f: impl FnOnce(Handle) -> Result<T>) -> Result<T> {
     let (h, rest) = place(path);
     if rest.trim_matches('/').is_empty() {
-        sys::dup(h, u32::MAX)
+        // The folder we were given. It stays open.
+        f(h)
     } else {
-        sys::open(h, rest)
+        with(sys::open(h, rest)?, f)
     }
 }
 
 pub fn stat(path: &str) -> Result<Stat> {
-    with(open(path)?, sys::stat)
+    at(path, sys::stat)
 }
 
 /// Everything in a folder: folders first, then by name.
 pub fn list(path: &str) -> Result<Vec<(String, Stat)>> {
-    with(open(path)?, |h| {
+    at(path, |h| {
         let mut all = Vec::new();
         let mut e = sys::first_entry();
         while sys::next(h, &mut e)? {
@@ -92,7 +94,7 @@ pub fn list(path: &str) -> Result<Vec<(String, Stat)>> {
 
 /// A whole file, if it is no larger than `max`.
 pub fn read(path: &str, max: usize) -> Result<Vec<u8>> {
-    with(open(path)?, |h| {
+    at(path, |h| {
         let s = sys::stat(h)?;
         if s.folder != 0 {
             return Err(Error::IsFolder);
@@ -170,18 +172,5 @@ pub fn rename(old: &str, new: &str) -> Result<()> {
 
 /// What went wrong, in words, to follow the name of what it happened to.
 pub fn why(e: Error) -> &'static str {
-    match e {
-        Error::NotFound => "does not exist",
-        Error::Exists => "already exists",
-        Error::Denied => "cannot be changed: only files under /home can",
-        Error::NotFolder => "is not a folder",
-        Error::IsFolder => "is a folder",
-        Error::NotEmpty => "is not empty",
-        Error::NoSpace => "does not fit: the disk is full",
-        Error::BadName => "is not a usable name",
-        Error::TooBig => "is too large",
-        Error::Limit => "cannot be added: there are too many files",
-        Error::Io => "could not be reached: the disk reported an error",
-        _ => "did not work",
-    }
+    e.why()
 }

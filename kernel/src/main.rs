@@ -9,6 +9,7 @@
 
 extern crate alloc;
 
+mod ai;
 mod art;
 mod block;
 mod canvas;
@@ -278,6 +279,7 @@ extern "C" fn start() -> ! {
     let begin = time::micros();
     art::ground(&c);
     log!("display: ground baked in {} us", time::micros() - begin);
+    ai::init();
     desktop::run(fb, &c, &view, &fonts)
 }
 

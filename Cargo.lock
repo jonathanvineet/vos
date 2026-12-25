@@ -19,8 +19,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "vos-rules"
+version = "0.1.0"
+dependencies = [
+ "vos-abi",
+]
+
+[[package]]
 name = "vos-user"
 version = "0.1.0"
 dependencies = [
  "vos-abi",
+ "vos-rules",
 ]

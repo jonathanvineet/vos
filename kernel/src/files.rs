@@ -62,6 +62,8 @@ impl Disk for Volume {
     }
 }
 
+pub type Mounted = Fs<Volume>;
+
 static FS: Mutex<Option<Fs<Volume>>> = Mutex::new(None);
 
 /// The filesystem, waiting for its turn. `None` only before `init`.

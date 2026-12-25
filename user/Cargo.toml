@@ -13,3 +13,4 @@ bench = false
 
 [dependencies]
 vos-abi = { path = "../abi" }
+vos-rules = { path = "../rules" }

@@ -1,0 +1,12 @@
+[package]
+name = "vos-rules"
+version = "0.1.0"
+edition = "2021"
+description = "Plans made by fixed rules, independent of VOS so they can be tested on the host"
+
+[lib]
+doctest = false
+bench = false
+
+[dependencies]
+vos-abi = { path = "../abi" }

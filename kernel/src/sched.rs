@@ -394,6 +394,13 @@ pub fn kernel_time() -> u64 {
     SCHED.lock().kernel
 }
 
+/// Change how urgent a thread is.
+pub fn set_priority(id: Tid, priority: Priority) {
+    if let Some(t) = SCHED.lock().get(id) {
+        t.priority = priority;
+    }
+}
+
 /// Whether a thread wants the CPU, as opposed to waiting for something.
 pub fn busy(id: Tid) -> bool {
     SCHED.lock().get(id).is_some_and(|t| matches!(t.state, State::Ready | State::Running))

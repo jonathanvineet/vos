@@ -9,6 +9,7 @@ description = "VOS kernel — Phase 1 boot splash"
 input-log = []            # print input events to the serial log
 user-suite = []           # run the user mode test suite at boot
 desktop-test = []         # offer the test window in the launcher
+rogue-ai = []             # replace the AI service with a hostile one
 keeper = []               # keep saving a file, for the power cut test
 gallery = []              # show every sprite, mark and text style after boot
 stop-fault = []           # fault once the splash has settled
