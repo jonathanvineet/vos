@@ -9,7 +9,7 @@ extern crate alloc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use vos::files;
-use vos::{sys, Error, Handle, MAX_MESSAGE};
+use vos::{setting, sys, Error, Handle, MAX_MESSAGE};
 use vos_abi::plan::{self, ask, tell, Message, MAX_LINE};
 use vos_rules::bridge::{self, Heard, Reader};
 use vos_rules::{Answer, Found, World};
@@ -31,7 +31,8 @@ struct Machine;
 impl World for Machine {
     fn list(&self, folder: &str) -> Option<Vec<Found>> {
         let all = files::list(folder).ok()?;
-        Some(all.into_iter().map(|(name, s)| Found { name, folder: s.folder != 0, changed: s.changed }).collect())
+        // Not what begins with a dot: the trash, and files being saved.
+        Some(all.into_iter().filter(|(n, _)| !n.starts_with('.')).map(|(name, s)| Found { name, folder: s.folder != 0, changed: s.changed }).collect())
     }
     fn now(&self) -> u64 {
         sys::time()
@@ -76,7 +77,8 @@ fn send(m: Message) {
 fn answer(request: u32, words: &str, model: &mut Model) {
     let mut a = vos_rules::plan(words, &Machine);
     let mut by = "Rules";
-    if a.unclear && !model.name.is_empty() {
+    let allowed = sys::settings(SYSTEM).map_or(true, |s| s[setting::MODEL] != 0);
+    if a.unclear && !model.name.is_empty() && allowed {
         match model.ask(request, words) {
             Some(b) => {
                 a = b;
@@ -125,9 +127,11 @@ struct Model {
 impl Model {
     fn write(&mut self, text: &str) {
         for part in text.as_bytes().chunks(512) {
-            if sys::write(BRIDGE, part).is_err() {
-                self.none = true;
-                return;
+            match sys::write(BRIDGE, part) {
+                Ok(()) => {}
+                // The user does not want it to be asked, for now.
+                Err(Error::Denied) => return,
+                Err(_) => return self.none = true,
             }
         }
     }

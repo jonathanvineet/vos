@@ -5,7 +5,7 @@ use crate::mem::{frame, phys_to_virt};
 use crate::object::{Handle, Object};
 use crate::sync::{Mutex, MutexGuard};
 use crate::{log, sched, time};
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use vos_abi::{right, Error};
 use vos_fs::{Disk, Fs, IoError, MountError, BLOCK, ROOT};
 
@@ -94,6 +94,13 @@ pub fn plain(e: vos_fs::Error) -> Error {
     }
 }
 
+/// Whether files outlast the machine.
+static LASTING: AtomicBool = AtomicBool::new(false);
+
+pub fn lasting() -> bool {
+    LASTING.load(Ordering::Relaxed)
+}
+
 /// The folder apps may change, or 0 if there is none.
 static HOME: AtomicU64 = AtomicU64::new(0);
 
@@ -126,6 +133,7 @@ pub fn init() -> bool {
             (new(Volume::Ram(base)).expect("formatting memory"), false)
         }
     };
+    LASTING.store(lasting, Ordering::Relaxed);
     let (free, total) = fs.space();
     log!("files: {} of {} MiB free", free >> 20, total >> 20);
     let mut fs = fs;

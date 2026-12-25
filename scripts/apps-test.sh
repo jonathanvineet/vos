@@ -76,13 +76,14 @@ type_line 'desktop: opened Terminal' 'log kept.txt'
 want '[terminal] hix'
 run editor
 
-# The system monitor stops a program.
+# The task manager stops a program.
 open 'desktop: ready' terminal
 want 'desktop: opened Terminal'
 open 'desktop: opened Terminal' monitor
-want 'desktop: opened System monitor'
-# Below the system itself and the AI service.
-keys 'desktop: opened System monitor' up down down delete tab ret
+want 'desktop: opened Task manager'
+M='desktop: opened Task manager'
+for k in t e r m i; do keys "$M" "$k"; done
+keys "$M" delete tab ret
 want 'desktop: closed Terminal'
 run monitor
 

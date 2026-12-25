@@ -10,6 +10,7 @@ Name single tests after that to run only those.
 import pathlib
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -308,7 +309,7 @@ def themes(v):
     v.key("down", "down", "up")
     v.want("desktop: theme Detective", 2)
     v.key("ret", wait=1)
-    v.want("theme: Detective, saved")
+    v.want("settings: saved")
     v.want("#1 planned")
     v.never("#1 started", "#1 discarded")
     # With the mouse: a row, then somewhere else.
@@ -316,11 +317,81 @@ def themes(v):
     v.click(1100, 230)
     v.want("desktop: theme Joker")
     v.click(1000, 500)
-    v.want("theme: Joker, saved")
+    v.want("settings: saved", 2)
     time.sleep(6)  # it is on the disk after a while
     v.restart()
-    v.want("theme: Joker")
+    v.want("settings: theme is Joker")
     v.want("desktop: ready")
+
+
+def settings(v):
+    """What is set in one place holds everywhere, at once and after a restart."""
+    v.key("alt-s")
+    v.want("opened Settings")
+    time.sleep(0.6)
+    v.type("seconds", enter=False)
+    v.key("ret")
+    v.want("settings: saved")
+    v.open("terminal", "Terminal")
+    for line in ("set theme batcave", "set brightness 80", "set brightness 5", "set wrong 1", "settings > all"):
+        v.type(line)
+        time.sleep(0.5)
+    v.type("log all")
+    v.want("clock-seconds    on")
+    v.want("brightness       80")
+    v.want("settings: saved", 2)
+    time.sleep(6)
+    v.restart()
+    v.want("settings: theme is Batcave")
+    v.want("settings: brightness is 80")
+    v.want("settings: clock-seconds is on")
+    v.want("desktop: ready")
+
+
+def leaving(v):
+    """Shutting down asks about unsaved work, keeps it if told so, and saves the rest."""
+    v.open("editor", "Editor")
+    v.type("precious", enter=False)
+    v.key("alt-m", "up", wait=0.4)
+    v.key("ret", wait=0.8)
+    v.key("ret", wait=0.8)  # the safe answer
+    v.never("desktop: leaving")
+    v.key("alt-m", "up", wait=0.4)
+    v.key("ret", wait=0.8)
+    v.key("tab", "ret", wait=1.5)
+    v.want("desktop: leaving")
+    v.key("tab", "tab", "ret", wait=0.6)  # save it
+    v.type("kept.txt")
+    v.want("files saved")
+    end = time.time() + 15
+    while v.p.poll() is None:
+        if time.time() > end:
+            raise Failure("the machine is still on")
+        time.sleep(0.1)
+    v.start()
+    v.want("desktop: ready")
+    v.open("terminal", "Terminal")
+    v.type("log kept.txt")
+    v.want("[terminal] precious")
+
+
+def tasks(v):
+    """The task manager lists, slows down and ends the right program."""
+    v.open("terminal", "Terminal")
+    v.type("run busy")
+    time.sleep(1)
+    v.key("ctrl-shift-esc")
+    v.want("opened Task manager")
+    v.type("busy", enter=False)
+    time.sleep(0.5)
+    v.key("delete", wait=0.6)
+    v.key("tab", "ret", wait=0.8)
+    v.key("esc", "alt-tab", wait=0.5)
+    v.type("ps > ps.txt")
+    v.type("log ps.txt")
+    v.want("[terminal] 0       System")
+    v.never("busy                running")
+    v.never("closed Terminal")
 
 
 def title(v):
@@ -329,11 +400,11 @@ def title(v):
     v.type("run hostile title")
     v.want("opened TTTT")
     for _ in range(3):  # the list of windows, open and closed
-        v.click(293, 562)
+        v.click(343, 562)
     v.open("about", "About")
 
 
-NORMAL = [history, typing, holding, wrong_file, minimised, twice, second, long_line, caps, frames, launching, again, folder, themes]
+NORMAL = [history, typing, holding, wrong_file, minimised, twice, second, long_line, caps, frames, launching, again, folder, themes, settings, leaving, tasks]
 SETS = {"rogue": [tall], "small": [title, typing]}
 
 
@@ -341,8 +412,13 @@ def main():
     names = sys.argv[1:]
     tests = SETS[names.pop(0)] if names and names[0] in SETS else NORMAL
 
+    boot = threading.Lock()
+
     def run(t):
         failed = 0
+        # Booting measures time, which goes wrong if many do it at once.
+        with boot:
+            time.sleep(2)
         v = VM(t.__name__)
         begin = time.time()
         try:
@@ -365,7 +441,7 @@ def main():
         return failed
 
     # They have nothing in common but the image. Each takes about 110 MB.
-    with ThreadPoolExecutor(3) as pool:
+    with ThreadPoolExecutor(4) as pool:
         return max(pool.map(run, [t for t in tests if not names or t.__name__ in names]), default=0)
 
 

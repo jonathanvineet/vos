@@ -377,6 +377,14 @@ impl Desk {
                     self.focus = Focus::Plan;
                 }
             }
+            Key::Char('v' | 'V') if mods.ctrl => {
+                // One line of it, as if it had been typed.
+                let text = clip::text();
+                let line = text.iter().take_while(|&&b| b != b'\n').filter(|b| (b' '..=b'~').contains(b));
+                for &b in line.take(MAX_INTENT.saturating_sub(self.intent.len())) {
+                    self.intent.push(b as char);
+                }
+            }
             Key::Char(c) if !mods.ctrl && !mods.alt && self.intent.len() < MAX_INTENT => self.intent.push(c),
             _ => {}
         }
@@ -388,6 +396,7 @@ impl Desk {
     /// What the status bar says about the AI.
     pub(super) fn ai_status(&self) -> String {
         match self.ai.as_deref() {
+            Some(View { service: Service::Ready, .. }) if bridge::present() && !settings::on(setting::MODEL) => String::from("AI: Rules"),
             Some(View { service: Service::Ready, backend, .. }) => format!("AI: {backend}"),
             Some(View { service: Service::Restarting, .. }) => String::from("AI: Restarting"),
             _ => String::from("AI: Starting"),

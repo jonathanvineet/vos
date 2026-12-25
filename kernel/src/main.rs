@@ -13,6 +13,7 @@ mod art;
 mod block;
 mod bridge;
 mod canvas;
+mod clip;
 mod desktop;
 mod elf;
 mod files;
@@ -28,10 +29,12 @@ mod object;
 mod paint;
 mod pci;
 mod pic;
+mod power;
 mod process;
 mod raster;
 mod sched;
 mod serial;
+mod settings;
 mod splash;
 mod sprite;
 mod stop;
@@ -81,6 +84,7 @@ pub extern "C" fn kmain() -> ! {
 
     unsafe {
         *BOOT.0.get() = Some(Boot { fb, core_ok });
+        power::prepare();
         mem::init(&fb);
         // Leave the bootloader's stack for a guarded one of our own.
         let stack = mem::alloc_stack(KERNEL_STACK);
@@ -162,7 +166,7 @@ extern "C" fn start() -> ! {
 
     splash::progress(110);
     files::init();
-    theme::load();
+    settings::load();
     splash::progress(180);
     let user_ok = check_user_mode();
     log!("user: isolation test {}", if user_ok { "passed" } else { "FAILED" });

@@ -112,6 +112,10 @@ impl Desk {
     }
 
     fn start_motion(&mut self, what: Picture, how: How, from: Rect, to: Rect, time: u64) {
+        if !settings::on(setting::MOTION) {
+            self.damage.add(from.shaded());
+            return self.damage.add(to.shaded());
+        }
         let a = if how == How::Arrive { 0 } else { 256 };
         self.motion = Some(Motion { what, how, from, to, since: time::micros(), time, now: from, a, frames: (0, 0, 0) });
         self.damage.add(from.shaded());

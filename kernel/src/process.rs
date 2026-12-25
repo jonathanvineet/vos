@@ -39,10 +39,14 @@ pub struct Process {
     pub channels: Arc<AtomicUsize>,
     /// Likewise for windows.
     pub windows: Arc<AtomicUsize>,
+    /// Of those, the ones that are its own and not its children's.
+    pub own_windows: Arc<AtomicUsize>,
     /// Microseconds of CPU used so far. The scheduler adds to it.
     pub cpu: AtomicU64,
     /// It has the LOW priority.
     low: AtomicBool,
+    /// The user decided that, so the AI service leaves it alone.
+    fixed: AtomicBool,
     stopping: AtomicBool,
     end: Lock<End>,
 }
@@ -143,6 +147,8 @@ pub fn list() -> Vec<ProcessInfo> {
             cpu: p.cpu.load(Ordering::Relaxed),
             memory: p.space.lock().as_ref().map_or(0, |s| s.size()),
             running: thread.is_some_and(sched::busy) as u32,
+            low: p.low.load(Ordering::Relaxed) as u32,
+            windows: p.own_windows.load(Ordering::Relaxed) as u32,
             ..Default::default()
         };
         i.set_name(&p.name);
@@ -156,10 +162,27 @@ pub fn name(id: u64) -> Option<String> {
 }
 
 /// Give a process a low or its normal priority. Returns its name if that is a
-/// change.
+/// change. This is for the AI service: what the user chose stays.
 pub fn set_low(id: u64, low: bool) -> Option<String> {
     let all = all();
-    let p = all.iter().find(|p| p.id == id)?;
+    let p = all.iter().find(|p| p.id == id && !p.fixed.load(Ordering::Relaxed))?;
+    change_low(p, low)
+}
+
+/// The same for the user.
+pub fn choose_low(id: u64, low: bool) -> Result<(), Error> {
+    if id == 0 {
+        return Err(Error::Denied);
+    }
+    let all = all();
+    let p = all.iter().find(|p| p.id == id).ok_or(Error::NotFound)?;
+    // Back to normal also means that the service may look after it again.
+    p.fixed.store(low, Ordering::Relaxed);
+    change_low(p, low);
+    Ok(())
+}
+
+fn change_low(p: &Process, low: bool) -> Option<String> {
     let thread = (*p.thread.lock())?;
     if p.low.swap(low, Ordering::Relaxed) == low {
         return None;
@@ -211,8 +234,10 @@ fn build(
         // the limit.
         channels: parent.map_or_else(Default::default, |p| p.channels.clone()),
         windows: parent.map_or_else(Default::default, |p| p.windows.clone()),
+        own_windows: Arc::default(),
         cpu: AtomicU64::new(0),
         low: AtomicBool::new(false),
+        fixed: AtomicBool::new(false),
         stopping: AtomicBool::new(false),
         end: Lock::new(End { status: None, waiters: Vec::new() }),
     };

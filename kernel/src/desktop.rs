@@ -15,15 +15,17 @@ use crate::sprite::{self, Icon};
 use crate::window::{self, Scene, Window};
 use crate::sync::Lock;
 use crate::splash::{ease, next_frame, FRAME_US};
-use crate::{bridge, files, log, sched, theme, time};
+use crate::{bridge, clip, files, log, sched, settings, theme, time};
 use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
 use vos_abi::ui::*;
-use vos_abi::{Error, STATUS_FAULT, STATUS_KILLED};
+use vos_abi::{setting, Error, STATUS_FAULT, STATUS_KILLED};
 
+mod menu;
 mod motes;
 mod motion;
 mod plan;
@@ -40,7 +42,6 @@ const MIN: (i32, i32) = (320, 200);
 const GRAB: i32 = 6;
 /// How much of a title bar must stay on the screen.
 const KEEP: i32 = 64;
-const DOUBLE_CLICK_US: u64 = 400_000;
 const NOTE_US: u64 = 6_000_000;
 const MAX_NOTES: usize = 32;
 const MAX_INTENT: usize = 300;
@@ -69,13 +70,20 @@ static APPS: &[App] = &[
         about: "Type commands",
         program: "terminal",
         icon: Icon::Terminal,
-        extra: &[Object::System, Object::Spawner],
+        extra: &[Object::System, Object::Spawner, Object::Settings],
     },
     App { title: "Files", about: "Browse and organise", program: "files", icon: Icon::Files, extra: &[] },
     App { title: "Editor", about: "Write and edit text", program: "editor", icon: Icon::Editor, extra: &[] },
     App {
-        title: "System monitor",
-        about: "Watch what is running",
+        title: "Settings",
+        about: "Themes, clock, mouse, AI, preferences",
+        program: "settings",
+        icon: Icon::Settings,
+        extra: &[Object::System, Object::Settings],
+    },
+    App {
+        title: "Task manager",
+        about: "System monitor: see and stop what is running",
         program: "monitor",
         icon: Icon::Monitor,
         extra: &[Object::System],
@@ -86,7 +94,9 @@ static APPS: &[App] = &[
 ];
 
 /// Those that are always on the shelf, in this order.
-const PINNED: [&str; 4] = ["files", "terminal", "editor", "monitor"];
+const PINNED: [&str; 5] = ["files", "terminal", "editor", "monitor", "settings"];
+/// Width of the pod they are in, with the launcher and the open windows.
+const APPS_POD: i32 = 10 + 50 * (PINNED.len() as i32 + 2);
 
 /// Apps that may run at once, and how many of those other programs may open, so
 /// that they cannot keep the user from opening one.
@@ -95,6 +105,54 @@ const MAX_REQUESTED: usize = 16;
 
 /// Apps that programs asked for: which one, and its argument.
 static REQUESTS: Lock<Vec<(usize, Vec<u8>)>> = Lock::new(Vec::new());
+
+/// What programs say, and whose words they are.
+static NOTICES: Lock<Notices> = Lock::new(Notices { waiting: Vec::new(), last: VecDeque::new() });
+/// Someone wants to leave: true to start again.
+static LEAVE: Lock<Option<bool>> = Lock::new(None);
+/// Leaving did not work.
+static STAYED: AtomicBool = AtomicBool::new(false);
+
+struct Notices {
+    waiting: Vec<(String, String)>,
+    /// Who said something lately, and when.
+    last: VecDeque<(String, u64)>,
+}
+
+/// Show a line from a program, under its name so that it cannot pass for anyone
+/// else. One that keeps talking is refused, and so are many together.
+pub fn notice(program: &str, line: Vec<u8>) -> Result<(), Error> {
+    const EACH_US: u64 = 3_000_000;
+    const ALL_US: u64 = 30_000_000;
+    const MOST: usize = 8;
+    let line: String = line.into_iter().map(|b| if (b' '..=b'~').contains(&b) { b as char } else { '?' }).collect();
+    let (now, name) = (time::micros(), String::from(program));
+    {
+        let mut n = NOTICES.lock();
+        while n.last.front().is_some_and(|(_, t)| now >= t + ALL_US) {
+            n.last.pop_front();
+        }
+        if n.last.len() >= MOST || n.last.iter().any(|(p, t)| *p == name && now < t + EACH_US) {
+            return Err(Error::Limit);
+        }
+        n.last.push_back((name.clone(), now));
+        n.waiting.push((name, line));
+    }
+    window::notify();
+    Ok(())
+}
+
+/// Close every window and switch off, or start again. The user has agreed.
+pub fn leave(restart: bool) {
+    *LEAVE.lock() = Some(restart);
+    window::notify();
+}
+
+/// For `power`, if the machine is still on after that.
+pub fn stayed_on(_restart: bool) {
+    STAYED.store(true, Ordering::Relaxed);
+    window::notify();
+}
 
 /// What the user knows an app as.
 pub fn app_title(program: &str) -> Option<&'static str> {
@@ -190,12 +248,28 @@ struct Launcher {
     selected: usize,
 }
 
-/// The app that stopped working, and which button has the focus.
-struct Crash {
-    app: usize,
-    arg: Vec<u8>,
-    why: String,
+/// Something the user must answer before anything else, and which button has the
+/// focus. The first is always the safe answer.
+struct Question {
+    what: About,
     button: usize,
+}
+
+enum About {
+    /// An app stopped working: which, what it was opened with, and why.
+    Crash(usize, Vec<u8>, String),
+    /// Switch off, or start again.
+    Leave(bool),
+}
+
+impl Question {
+    fn buttons(&self) -> [&'static str; 2] {
+        match self.what {
+            About::Crash(..) => ["Close", "Open again"],
+            About::Leave(true) => ["Keep working", "Restart"],
+            About::Leave(false) => ["Keep working", "Shut down"],
+        }
+    }
 }
 
 struct Note {
@@ -239,7 +313,14 @@ struct Desk {
     /// The key that is down, and whether this is a repeat of it.
     held: Option<Key>,
     repeated: bool,
-    crash: Option<Crash>,
+    question: Option<Question>,
+    /// Which row of the system menu is selected, while it shows.
+    menu: Option<usize>,
+    leaving: Option<menu::Leaving>,
+    /// The settings that are in effect, and what is left of slow movements of the
+    /// pointer, in 1/256 of a pixel.
+    known: u32,
+    rest: (i32, i32),
     notes: Vec<Note>,
     history: VecDeque<(u64, String, String)>,
     show_history: bool,
@@ -309,6 +390,8 @@ pub fn run(fb: &Framebuffer, c: &Canvas, view: &View) -> ! {
         d.follow_windows();
         d.follow_programs();
         d.follow_plan();
+        d.follow_leaving();
+        d.follow_settings();
         if begin >= next_second {
             next_second = begin + 1_000_000;
             d.every_second();
@@ -410,7 +493,11 @@ impl Desk {
             quiet_until: 0,
             held: None,
             repeated: false,
-            crash: None,
+            question: None,
+            menu: None,
+            leaving: None,
+            known: settings::version(),
+            rest: (0, 0),
             notes: Vec::new(),
             history: VecDeque::new(),
             show_history: false,
@@ -446,13 +533,13 @@ impl Desk {
     /// Where the user says what they want.
     fn bar(&self) -> Rect {
         let s = self.shelf();
-        rect(s.x + 320, s.y + 4, s.w - 320 - 60, 50)
+        rect(s.x + APPS_POD + 10, s.y + 4, s.w - APPS_POD - 10 - 60, 50)
     }
 
     /// What the tiles stand on: apps, and notifications.
     fn pods(&self) -> [Rect; 2] {
         let s = self.shelf();
-        [rect(s.x, s.y + 4, 310, 50), rect(s.right() - 50, s.y + 4, 50, 50)]
+        [rect(s.x, s.y + 4, APPS_POD, 50), rect(s.right() - 50, s.y + 4, 50, 50)]
     }
 
     fn tiles(&self) -> Vec<(Tile, Rect)> {
@@ -495,12 +582,12 @@ impl Desk {
         (0..APPS.len()).filter(|&i| hit(&APPS[i])).collect()
     }
 
-    fn crash_rect(&self) -> Rect {
+    fn question_rect(&self) -> Rect {
         rect((self.w - 460) / 2, (self.h - 176) * 2 / 5, 460, 176)
     }
-    fn crash_button(&self, i: usize) -> Rect {
-        let r = self.crash_rect();
-        rect(r.right() - 20 - [112 + 10 + 88, 112][i], r.bottom() - 48, [88, 112][i], 30)
+    fn question_button(&self, i: usize) -> Rect {
+        let r = self.question_rect();
+        rect(r.right() - 20 - [112 + 10 + 116, 112][i], r.bottom() - 48, [116, 112][i], 30)
     }
 
     fn note_rect(&self, i: usize) -> Rect {
@@ -533,7 +620,7 @@ impl Desk {
 
     /// The window the keyboard goes to.
     fn focused(&self) -> Option<usize> {
-        (self.focus == Focus::Window && self.crash.is_none()).then(|| self.top()).flatten()
+        (self.focus == Focus::Window && self.question.is_none()).then(|| self.top()).flatten()
     }
 
     /// Carry out something that may move the focus, and tell the windows.
@@ -541,6 +628,7 @@ impl Desk {
         let before = self.focused().map(|i| self.wins[i].window.clone());
         f(self);
         let after = self.focused().map(|i| self.wins[i].window.clone());
+        clip::hold(after.as_ref().map_or(0, |w| w.process()));
         let same = match (&before, &after) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             (None, None) => true,
@@ -791,6 +879,11 @@ impl Desk {
         for (app, arg) in asked {
             self.start(app, arg, MAX_REQUESTED);
         }
+        let said = core::mem::take(&mut NOTICES.lock().waiting);
+        for (program, line) in said {
+            let app = APPS.iter().find(|a| a.program == program);
+            self.notify(app.map_or(Icon::Emblem, |a| a.icon), app.map_or(program, |a| String::from(a.title)), line);
+        }
         let mut ended = Vec::new();
         self.running.retain_mut(|(app, arg, p)| match p.status() {
             Some(s) => {
@@ -809,20 +902,36 @@ impl Desk {
             log!("desktop: {} stopped working: {}", title, why);
             self.end_drag(false);
             self.close_launcher();
-            self.refocus(|d| d.crash = Some(Crash { app, arg, why, button: 0 }));
+            self.refocus(|d| d.question = Some(Question { what: About::Crash(app, arg, why), button: 0 }));
             self.damage.add(self.screen());
         }
     }
 
-    fn answer_crash(&mut self, button: usize) {
-        let Some(c) = self.crash.take() else { return };
+    fn answer(&mut self, button: usize) {
+        let mut q = None;
+        self.refocus(|d| q = d.question.take());
         self.damage.add(self.screen());
         self.hover = None;
-        if let Some(i) = self.focused() {
-            self.wins[i].window.send(event(event::FOCUS, 1, 0, 0, 0));
+        match q {
+            Some(Question { what: About::Crash(app, arg, _), .. }) if button == 1 => self.start(app, arg, MAX_APPS),
+            Some(Question { what: About::Leave(restart), .. }) if button == 1 => self.leave(restart),
+            _ => {}
         }
-        if button == 1 {
-            self.start(c.app, c.arg, MAX_APPS);
+    }
+
+    /// Whatever the user has set differently since the last look.
+    fn follow_settings(&mut self) {
+        let now = settings::version();
+        if core::mem::replace(&mut self.known, now) == now {
+            return;
+        }
+        // The rest is looked up whenever it is needed.
+        self.clock.clear();
+        self.show_clock();
+        self.damage.add(rect(0, 0, self.w, BAR));
+        if self.themes.is_some() {
+            self.themes = Some(theme::chosen());
+            self.damage_panel(self.themes_rect());
         }
     }
 
@@ -830,15 +939,17 @@ impl Desk {
 
     fn notify(&mut self, icon: Icon, title: String, line: String) {
         log!("desktop: note: {}: {}", title, line);
-        if self.notes.len() == 3 {
+        if self.notes.len() == 3 && !settings::on(setting::QUIET) {
             self.notes.remove(0);
         }
         self.history.push_front((time::wall(), title.clone(), line.clone()));
         self.history.truncate(MAX_NOTES);
         self.unread += 1;
-        self.notes.push(Note { icon, title, line, until: time::micros() + NOTE_US });
-        self.damage_notes();
         self.damage.add(self.dock());
+        if !settings::on(setting::QUIET) {
+            self.notes.push(Note { icon, title, line, until: time::micros() + NOTE_US });
+            self.damage_notes();
+        }
     }
 
     fn damage_notes(&mut self) {
@@ -907,8 +1018,8 @@ impl Desk {
         }
         self.repeated = self.held == Some(key);
         self.held = Some(key);
-        if self.crash.is_some() {
-            return self.key_crash(key);
+        if self.question.is_some() {
+            return self.key_question(key);
         }
         if self.drag.as_ref().is_some_and(|d| d.start.is_none()) {
             return self.key_drag(key);
@@ -926,6 +1037,9 @@ impl Desk {
                 return;
             }
         }
+        if self.menu.is_some() && self.key_menu(key) {
+            return;
+        }
         if self.themes.is_some() && self.key_themes(key) {
             return;
         }
@@ -934,11 +1048,15 @@ impl Desk {
         match key {
             Key::Super => return self.toggle_bar(),
             Key::Char(' ') if mods.ctrl => return self.toggle_bar(),
+            Key::Escape if mods.ctrl && mods.shift => return self.show_app("monitor"),
+            Key::Delete if mods.ctrl && mods.alt => return self.toggle_menu(),
             Key::Escape if mods.ctrl => {
                 return if self.launcher.is_some() { self.close_launcher() } else { self.open_launcher() }
             }
             Key::Tab if mods.alt => return self.switch(mods.shift),
             Key::Char('t' | 'T') if mods.alt => return self.toggle_themes(),
+            Key::Char('m' | 'M') if mods.alt => return self.toggle_menu(),
+            Key::Char('s' | 'S') if mods.alt => return self.show_app("settings"),
             Key::F(6) => return self.cycle(),
             Key::F(4) if mods.alt => {
                 if let Some(i) = top {
@@ -1025,18 +1143,19 @@ impl Desk {
         }
     }
 
-    fn key_crash(&mut self, key: Key) {
-        let Some(c) = &mut self.crash else { return };
+    fn key_question(&mut self, key: Key) {
+        let repeated = self.repeated;
+        let Some(c) = &mut self.question else { return };
         match key {
             Key::Tab | Key::Left | Key::Right => {
                 c.button = 1 - c.button;
-                self.damage.add(self.crash_rect());
+                self.damage.add(self.question_rect());
             }
-            Key::Enter | Key::Char(' ') => {
+            Key::Enter | Key::Char(' ') if !repeated => {
                 let b = c.button;
-                self.answer_crash(b);
+                self.answer(b);
             }
-            Key::Escape => self.answer_crash(0),
+            Key::Escape => self.answer(0),
             _ => {}
         }
     }
@@ -1193,8 +1312,14 @@ impl Desk {
     // --- mouse --------------------------------------------------------------
 
     fn mouse(&mut self, dx: i16, dy: i16, wheel: i8, buttons: u8) {
-        self.pointer.x = (self.pointer.x + dx as i32).clamp(0, self.w - 1);
-        self.pointer.y = (self.pointer.y + dy as i32).clamp(0, self.h - 1);
+        // In 1/256. Whatever is less than a pixel is kept for the next time.
+        const SPEEDS: [i32; 9] = [80, 112, 150, 200, 256, 330, 420, 530, 660];
+        let speed = SPEEDS[(settings::get(setting::POINTER) - 1).clamp(0, 8) as usize];
+        let (ax, ay) = (dx as i32 * speed + self.rest.0, dy as i32 * speed + self.rest.1);
+        self.rest = (ax & 255, ay & 255);
+        self.pointer.x = (self.pointer.x + (ax >> 8)).clamp(0, self.w - 1);
+        self.pointer.y = (self.pointer.y + (ay >> 8)).clamp(0, self.h - 1);
+        let wheel = if settings::on(setting::SCROLL) { wheel.saturating_neg() } else { wheel };
         let (x, y) = (self.pointer.x, self.pointer.y);
         let before = core::mem::replace(&mut self.buttons, buttons);
 
@@ -1211,6 +1336,7 @@ impl Desk {
             return;
         }
 
+        self.point_menu(x, y);
         let on = self.on(x, y);
         if on != self.hover {
             for h in [core::mem::replace(&mut self.hover, on.clone()), on] {
@@ -1239,14 +1365,14 @@ impl Desk {
         if new & 1 != 0 {
             let now = time::micros();
             let (t, cx, cy) = self.click;
-            let double = now - t < DOUBLE_CLICK_US && (x - cx).abs() < 4 && (y - cy).abs() < 4;
+            let double = now - t < settings::get(setting::DOUBLE) as u64 * 1000 && (x - cx).abs() < 4 && (y - cy).abs() < 4;
             self.click = (if double { 0 } else { now }, x, y);
             return self.press(x, y, double);
         }
-        if wheel != 0 && self.crash.is_none() && self.panel_rect().has(x, y) {
+        if wheel != 0 && self.question.is_none() && self.panel_rect().has(x, y) {
             return self.wheel_plan(wheel as i32);
         }
-        if let Some(i) = self.window_at(x, y).filter(|_| self.crash.is_none()) {
+        if let Some(i) = self.window_at(x, y).filter(|_| self.question.is_none()) {
             let b = self.wins[i].body();
             if b.has(x, y) {
                 let w = self.wins[i].window.clone();
@@ -1269,6 +1395,7 @@ impl Desk {
             || self.panel_rect().has(x, y)
             || self.show_history && self.history_rect().has(x, y)
             || self.themes_rect().has(x, y)
+            || self.menu_rect().has(x, y)
             || (0..self.notes.len()).any(|i| self.note_rect(i).has(x, y));
         if over {
             return None;
@@ -1285,12 +1412,13 @@ impl Desk {
     }
 
     fn on(&self, x: i32, y: i32) -> Option<Hover> {
-        if self.crash.is_some() {
-            return (0..2).find(|&i| self.crash_button(i).has(x, y)).map(Hover::Button);
+        if self.question.is_some() {
+            return (0..2).find(|&i| self.question_button(i).has(x, y)).map(Hover::Button);
         }
         let covered = self.switcher.is_some()
             || self.show_history && self.history_rect().has(x, y)
             || self.themes_rect().has(x, y)
+            || self.menu_rect().has(x, y)
             || (0..self.notes.len()).any(|i| self.note_rect(i).has(x, y));
         if covered {
             return None;
@@ -1316,7 +1444,7 @@ impl Desk {
             }
             Some(Hover::Tile(_)) => rect(0, self.h - DOCK - 40, self.w, DOCK + 40),
             Some(Hover::App(i)) => self.launcher_tile(i),
-            Some(Hover::Button(_)) => self.crash_rect(),
+            Some(Hover::Button(_)) => self.question_rect(),
             Some(Hover::Plan(_)) => self.panel_rect(),
             _ => return,
         };
@@ -1324,9 +1452,9 @@ impl Desk {
     }
 
     fn press(&mut self, x: i32, y: i32, double: bool) {
-        if self.crash.is_some() {
-            if let Some(i) = (0..2).find(|&i| self.crash_button(i).has(x, y)) {
-                self.answer_crash(i);
+        if self.question.is_some() {
+            if let Some(i) = (0..2).find(|&i| self.question_button(i).has(x, y)) {
+                self.answer(i);
             }
             return;
         }
@@ -1346,8 +1474,11 @@ impl Desk {
             self.notes.remove(i);
             return self.damage_notes();
         }
-        if self.press_themes(x, y) {
+        if self.press_menu(x, y) || self.press_themes(x, y) {
             return;
+        }
+        if self.clock_rect().has(x, y) {
+            return self.show_app("clock");
         }
         if self.show_history && self.history_rect().has(x, y) {
             return;
@@ -1451,7 +1582,7 @@ impl Desk {
                 Grab::Size(e) => Some(e),
                 Grab::Move => None,
             },
-            None if self.crash.is_some() => None,
+            None if self.question.is_some() => None,
             None => self.window_at(x, y).and_then(|i| self.edges_at(i, x, y)),
         };
         use marks::Cursor::*;
@@ -1482,12 +1613,33 @@ impl Desk {
                 crate::mem::free_or_pooled(), heap, mapped, process::list().len() - 1, self.wins.len(), files::count(),
             );
         }
-        let now = time::wall() / 60;
-        let clock = format!("{:02}:{:02}", now / 60 % 24, now % 60);
+        self.show_clock();
+    }
+
+    fn show_clock(&mut self) {
+        let now = time::wall();
+        let (_, m, d, h, min, s) = vos_abi::calendar(now);
+        let (hour, half) = match (settings::on(setting::CLOCK), h) {
+            (true, _) => (format!("{h:02}"), ""),
+            (false, 0..12) => (format!("{}", (h + 11) % 12 + 1), " AM"),
+            (false, _) => (format!("{}", (h + 11) % 12 + 1), " PM"),
+        };
+        let seconds = if settings::on(setting::SECONDS) { format!(":{s:02}") } else { String::new() };
+        let day = &vos_abi::DAYS[vos_abi::weekday(now)][..3];
+        let clock = format!("{day} {d} {}  {hour}:{min:02}{seconds}{half}", &vos_abi::MONTHS[m as usize - 1][..3]);
         if clock != self.clock {
+            self.damage.add(self.clock_rect());
             self.clock = clock;
-            self.damage.add(rect(self.w - 140, 0, 140, BAR));
+            self.damage.add(self.clock_rect());
         }
+    }
+
+    /// The time in the menu bar. As wide as if every digit were a 0, so that nothing
+    /// beside it moves.
+    fn clock_rect(&self) -> Rect {
+        let widest: Vec<u8> = self.clock.bytes().map(|b| if b.is_ascii_digit() { b'0' } else { b }).collect();
+        let w = width(BODY, &widest) + 12;
+        rect(self.w - 44 - w, 0, w, BAR)
     }
 
     fn damage_text_fields(&mut self) {
@@ -1502,6 +1654,9 @@ impl Desk {
     // --- drawing ------------------------------------------------------------
 
     fn paint(&self, p: &Painter) {
+        if self.paint_gone(p) {
+            return;
+        }
         // Start from the front window that hides everything behind it.
         let hides = |w: &Win| {
             let r = w.rect;
@@ -1534,15 +1689,16 @@ impl Desk {
             self.paint_history(p);
         }
         self.paint_themes(p);
+        self.paint_menu(p);
         for (i, n) in self.notes.iter().enumerate() {
             self.paint_note(p, n, self.note_rect(i));
         }
         if let Some(s) = &self.switcher {
             self.paint_switcher(p, s);
         }
-        if let Some(c) = &self.crash {
+        if let Some(q) = &self.question {
             p.dim(self.screen());
-            self.paint_crash(p, c);
+            self.paint_dialog(p, q);
         }
     }
 
@@ -1638,6 +1794,7 @@ impl Desk {
         for i in &s.items {
             let r = rect(body.x + i.x as i32, body.y + i.y as i32, i.w as i32, i.h as i32);
             match i.kind {
+                kind::FILL if i.flags > 0 => p.sample(r, i.flags as usize - 1, i.colour),
                 kind::FILL if i.style == 0 => p.fill(r, i.colour),
                 kind::FILL => p.round(r, i.style as i32, i.colour),
                 kind::FRAME => p.ring(r, i.flags as i32, i.style as i32, i.colour, 256),
@@ -1663,13 +1820,15 @@ impl Desk {
         p.glass(r, 0, VOID, 130);
         p.glint(rect(0, BAR - 1, self.w, 1), 60);
         let line = |x, w| rect(x, 0, w, BAR);
-        p.emblem(16, BAR / 2, SIGNAL);
+        p.emblem(16, BAR / 2, if self.menu.is_some() { ACCENT } else { SIGNAL });
         let app = match self.top() {
+            _ if self.is_leaving() => "Closing everything",
             Some(i) => self.wins[i].title.split(" - ").next().unwrap_or("").trim_start_matches('*'),
             None => "VOS",
         };
         p.label(STRONG, app.as_bytes(), line(54, 400), LEFT, SIGNAL);
-        p.label(BODY, self.clock.as_bytes(), line(self.w - 112, 64), RIGHT, SIGNAL);
+        let clock = self.clock_rect();
+        p.label(BODY, self.clock.as_bytes(), rect(clock.x, 0, clock.w - 6, BAR), RIGHT, SIGNAL);
         // The way to the themes: half light, half accent.
         let s = self.themes_button();
         let disc = rect(s.x + 8, s.y + 7, 14, 14);
@@ -1679,9 +1838,9 @@ impl Desk {
             p.halo(disc, 7, 4, 200);
         }
         let ai = self.ai_status();
-        let right = self.w - 112;
+        let right = clock.x - 14;
         p.label(BODY, ai.as_bytes(), line(right - 260, 260), RIGHT, FOG);
-        if bridge::present() {
+        if bridge::present() && settings::on(setting::MODEL) {
             // What is asked may leave this machine.
             let x = right - width(BODY, ai.as_bytes()).min(260) - 16;
             p.fill(rect(x, 10, 8, 8), ACCENT);
@@ -1846,20 +2005,30 @@ impl Desk {
         p.label(if focused { STRONG } else { BODY }, text.as_bytes(), r, CENTRE, c);
     }
 
-    fn paint_crash(&self, p: &Painter, c: &Crash) {
-        let r = self.crash_rect();
+    fn paint_dialog(&self, p: &Painter, q: &Question) {
+        let r = self.question_rect();
         if r.shaded().and(&p.clip).is_empty() {
             return;
         }
         self.panel(p, r);
-        self.icon(p, Icon::Warning, 64, r.x + 20, r.y + 20);
-        let title = format!("{} stopped working", APPS[c.app].title);
+        let (icon, title, first, second) = match &q.what {
+            About::Crash(app, _, why) => {
+                (Icon::Warning, format!("{} stopped working", APPS[*app].title), "Your other windows are fine.", why.as_str())
+            }
+            About::Leave(restart) => (
+                Icon::Emblem,
+                String::from(if *restart { "Restart VOS?" } else { "Shut VOS down?" }),
+                "Every window is closed first.",
+                "You are asked about work that is not saved.",
+            ),
+        };
+        self.icon(p, icon, 64, r.x + 20, r.y + 20);
         let line = |y, h| rect(r.x + 100, r.y + y, r.w - 120, h);
         p.label(INPUT, title.as_bytes(), line(20, 24), LEFT, SIGNAL);
-        p.label(BODY, b"Your other windows are fine.", line(48, 20), LEFT, ICE);
-        p.label(LABEL, c.why.as_bytes(), line(72, 18), LEFT, FOG);
-        for (i, text) in ["Close", "Open again"].into_iter().enumerate() {
-            self.button(p, self.crash_button(i), text, c.button == i, self.hover == Some(Hover::Button(i)));
+        p.label(BODY, first.as_bytes(), line(48, 20), LEFT, ICE);
+        p.label(LABEL, second.as_bytes(), line(72, 18), LEFT, FOG);
+        for (i, text) in q.buttons().into_iter().enumerate() {
+            self.button(p, self.question_button(i), text, q.button == i, self.hover == Some(Hover::Button(i)));
         }
     }
 }

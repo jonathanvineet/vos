@@ -122,6 +122,16 @@ pub static KERNEL_ADDRESS: Request<KernelAddress> =
 static MEMORY_MAP: Request<MemoryMap> =
     Request::new(0x67cf_3d9d_378a_806f, 0xe304_acdf_c50c_3c62);
 
+#[repr(C)]
+pub struct Rsdp {
+    revision: u64,
+    pub address: *const u8,
+}
+
+#[used]
+#[link_section = ".requests"]
+pub static RSDP: Request<Rsdp> = Request::new(0xc5e7_7b6b_397e_7b43, 0x2763_7845_accd_cf3c);
+
 #[used]
 #[link_section = ".requests"]
 static MODULES: Request<Modules> = Request::new(0x3e7e_2797_02be_32af, 0xca1c_4f3b_d128_0cee);

@@ -44,6 +44,8 @@ pub enum Object {
     /// The way to a model outside this machine. Reading and writing it is all
     /// there is: it cannot be passed on.
     Bridge,
+    /// Permission to change what the user has set.
+    Settings,
 }
 
 #[derive(Clone)]
@@ -61,7 +63,7 @@ impl Handle {
                 Object::Process(_) => right::WAIT | right::KILL,
                 Object::System => right::READ | right::KILL,
                 Object::Bridge => return Handle { object, rights: right::READ | right::WRITE },
-                Object::Channel(_) | Object::File(_) | Object::Folder(_) | Object::Window(_) => {
+                Object::Channel(_) | Object::File(_) | Object::Folder(_) | Object::Window(_) | Object::Settings => {
                     right::READ | right::WRITE
                 }
             };

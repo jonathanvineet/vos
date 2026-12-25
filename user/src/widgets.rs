@@ -1,5 +1,7 @@
 //! Buttons, a text field and dialogs, as `docs/UI.md` draws them.
 
+use crate::files::DESKTOP;
+use crate::sys;
 use crate::ui::*;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -74,6 +76,20 @@ impl Field {
                 self.chars.remove(self.at);
             }
             key::DELETE if self.at < self.chars.len() => drop(self.chars.remove(self.at)),
+            // There is no part of it to select, so these mean all of it.
+            c if e.mods & CTRL != 0 && c == 'c' as u32 => drop(sys::copy(DESKTOP, &self.text())),
+            c if e.mods & CTRL != 0 && c == 'x' as u32 => {
+                if sys::copy(DESKTOP, &self.text()).is_ok() {
+                    *self = Field::default();
+                }
+            }
+            c if e.mods & CTRL != 0 && c == 'v' as u32 => {
+                let text = sys::paste(DESKTOP).unwrap_or_default();
+                let room = 500usize.saturating_sub(self.chars.len());
+                // One line of what can be typed.
+                let line: String = text.lines().next().unwrap_or("").chars().filter(|c| matches!(c, ' '..='~')).take(room).collect();
+                self.insert(&line);
+            }
             c @ 0x20..=0x7e if e.mods & (CTRL | ALT) == 0 && self.chars.len() < 500 => {
                 self.chars.insert(self.at, c as u8 as char);
                 self.at += 1;
@@ -212,5 +228,63 @@ pub fn follow(first: usize, at: usize, shown: usize) -> usize {
         at + 1 - shown.max(1)
     } else {
         first
+    }
+}
+
+/// Something that is on or off. Says so in a word too, for themes without colour.
+pub fn switch(s: &mut Scene, r: Rect, on: bool) {
+    let [x, y, w, h] = r;
+    let y = y + (h - 22) / 2;
+    let x = x + w - 40;
+    s.label(LABEL, if on { "On" } else { "Off" }, [x - 40, y, 32, 22], RIGHT, if on { ICE } else { FOG });
+    s.round([x, y, 40, 22], 11, if on { ACCENT } else { IRON });
+    if !on {
+        s.ring([x, y, 40, 22], 11, FOG);
+    }
+    s.round([if on { x + 21 } else { x + 3 }, y + 3, 16, 16], 8, if on { VOID } else { FOG });
+}
+
+/// Where the knob of a slider is, and its track. `r` is as high as you like.
+pub fn slider(s: &mut Scene, r: Rect, value: i32, min: i32, max: i32) {
+    let [x, y, w, h] = r;
+    let at = (value - min) * (w - 16) / (max - min).max(1);
+    let y = y + h / 2;
+    s.round([x, y - 2, w, 4], 2, IRON);
+    s.round([x, y - 2, at + 8, 4], 2, ACCENT);
+    s.round([x + at, y - 8, 16, 16], 8, ICE);
+}
+
+/// What a press at `px` on the slider in `r` means.
+pub fn slider_value(r: Rect, px: i32, min: i32, max: i32) -> i32 {
+    let room = (r[2] - 16).max(1);
+    let at = (px - r[0] - 8).clamp(0, room);
+    min + (at * (max - min) + room / 2) / room
+}
+
+/// A few choices side by side, of which one is taken. Says where each is.
+pub fn segment(r: Rect, n: usize, i: usize) -> Rect {
+    let w = r[2] / n.max(1) as i32;
+    [r[0] + i as i32 * w, r[1], w, r[3]]
+}
+
+pub fn segments(s: &mut Scene, r: Rect, names: &[&str], chosen: usize) {
+    s.round(r, 8, VOID);
+    s.ring(r, 8, IRON);
+    for (i, n) in names.iter().enumerate() {
+        let one = segment(r, names.len(), i);
+        if i == chosen {
+            s.round([one[0] + 2, one[1] + 2, one[2] - 4, one[3] - 4], 6, ACCENT);
+        }
+        s.label(if i == chosen { STRONG } else { BODY }, n, one, CENTRE, if i == chosen { VOID } else { ICE });
+    }
+}
+
+/// How much of something is used. The part is in 1/1000.
+pub fn gauge(s: &mut Scene, r: Rect, part: u64) {
+    let n = r[3] as u8 / 2;
+    s.round(r, n, IRON);
+    let w = (r[2] as u64 * part.min(1000) / 1000) as i32;
+    if w > 0 {
+        s.round([r[0], r[1], w.max(r[3]), r[3]], n, ACCENT);
     }
 }

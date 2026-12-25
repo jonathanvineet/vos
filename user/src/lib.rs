@@ -14,7 +14,7 @@ pub mod widgets;
 
 pub use sys::Handle;
 pub use vos_abi::{
-    right, Error, ProcessInfo, Stat, SystemInfo, FOREVER, MAX_MESSAGE, STATUS_FAULT, STATUS_KILLED,
+    calendar, days_in, right, setting, weekday, Error, ProcessInfo, Stat, SystemInfo, FOREVER, MAX_MESSAGE, STATUS_FAULT, STATUS_KILLED, DAYS, MONTHS,
 };
 
 use core::fmt::{self, Write};

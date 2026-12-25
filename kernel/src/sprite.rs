@@ -38,9 +38,13 @@ pub enum Icon {
     Warning,
     Terminal,
     Files,
+    Settings,
+    Calculator,
+    Clock,
+    Trash,
 }
 
-const ALL: [Icon; 10] = [
+const ALL: [Icon; 14] = [
     Icon::Emblem,
     Icon::Shield,
     Icon::Editor,
@@ -51,6 +55,10 @@ const ALL: [Icon; 10] = [
     Icon::Warning,
     Icon::Terminal,
     Icon::Files,
+    Icon::Settings,
+    Icon::Calculator,
+    Icon::Clock,
+    Icon::Trash,
 ];
 
 impl Icon {

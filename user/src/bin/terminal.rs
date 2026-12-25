@@ -8,10 +8,10 @@ extern crate alloc;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use vos::files::{self, resolve, why, DESKTOP, DISK, HOME, SPAWNER, SYSTEM};
+use vos::files::{self, resolve, why, DESKTOP, DISK, HOME, SPAWNER, SYSTEM, TERMINAL_SETTINGS};
 use vos::ui::*;
 use vos::widgets::{scrollbar, Field};
-use vos::{right, sys, text, Error, Handle, FOREVER, STATUS_FAULT, STATUS_KILLED};
+use vos::{right, setting, sys, text, Error, Handle, FOREVER, STATUS_FAULT, STATUS_KILLED};
 
 vos::main!(main);
 
@@ -22,7 +22,7 @@ const KEEP: usize = 1000;
 const MAX_FILE: usize = 1 << 20;
 const POLL_US: u64 = 30_000;
 
-const HELP: [(&str, &str); 22] = [
+const HELP: [(&str, &str); 24] = [
     ("help", "this list"),
     ("ls [folder]", "list files"),
     ("cd folder", "go to a folder"),
@@ -39,6 +39,8 @@ const HELP: [(&str, &str); 22] = [
     ("run program", "run a program here, Ctrl+C stops it"),
     ("edit [file]", "open the editor"),
     ("open app", "open an app"),
+    ("settings", "what is set, and what can be"),
+    ("set name value", "change a setting"),
     ("free", "memory in use"),
     ("date", "date and time"),
     ("uptime", "time since start"),
@@ -457,6 +459,27 @@ impl Term {
             ("open", [app]) => {
                 if sys::launch(DESKTOP, app, "").is_err() {
                     out.error(format!("there is no app called {app}"));
+                }
+            }
+            ("settings", []) => {
+                let values = sys::settings(TERMINAL_SETTINGS).unwrap_or([0; setting::COUNT]);
+                for (s, v) in setting::ALL.iter().zip(values) {
+                    let now = s.name(v).map_or_else(|| format!("{v}"), |n| n.to_ascii_lowercase());
+                    let can = if s.values.is_empty() { format!("{} to {}", s.min, s.max) } else { s.values.join(", ").to_ascii_lowercase() };
+                    out.say(format!("{:<17}{now:<13}{can}", s.key));
+                }
+            }
+            ("set", [name, words @ ..]) if !words.is_empty() => {
+                let Some(i) = setting::find(name) else {
+                    return out.error(format!("there is no setting called {name}. settings lists them"));
+                };
+                match setting::ALL[i].parse(&words.join(" ")) {
+                    Some(v) => {
+                        if sys::set(TERMINAL_SETTINGS, i, v).is_err() {
+                            out.error("that is not allowed");
+                        }
+                    }
+                    None => out.error(format!("{name} cannot be {}. settings lists what it can be", words.join(" "))),
                 }
             }
             ("free", []) => match sys::system(SYSTEM) {

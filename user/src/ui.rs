@@ -39,6 +39,16 @@ impl Scene {
         self.push(kind::FRAME, colour, thickness, r);
     }
 
+    /// A border one pixel thick with round corners.
+    pub fn ring(&mut self, r: [i32; 4], radius: u8, colour: u8) {
+        self.push(kind::FRAME, colour, 1, r).flags = radius;
+    }
+
+    /// A sample of a theme, whichever is chosen.
+    pub fn sample(&mut self, r: [i32; 4], theme: usize, colour: u8) {
+        self.push(kind::FILL, colour, 0, r).flags = theme as u8 + 1;
+    }
+
     pub fn icon(&mut self, icon: u8, size: i32, x: i32, y: i32) {
         self.push(kind::ICON, SIGNAL, icon, [x, y, size, size]);
     }

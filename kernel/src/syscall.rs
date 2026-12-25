@@ -3,7 +3,7 @@
 use crate::io::wrmsr;
 use crate::object::{self, Endpoint, Handle, Message, Object};
 use crate::process::{self, Process};
-use crate::{bridge, desktop, files, gdt, mem, sched, time, window};
+use crate::{bridge, clip, desktop, files, gdt, mem, sched, settings, time, window};
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -11,8 +11,8 @@ use core::arch::naked_asm;
 use core::sync::atomic::AtomicU64;
 use vos_abi::ui::{Item, WindowArgs, MAX_ITEMS, MAX_TEXT, MAX_TITLE};
 use vos_abi::{
-    call, mode, right, Entry, Error, SpawnArgs, Stat, MAX_ARG, MAX_HANDLES, MAX_IO, MAX_MESSAGE,
-    MAX_PATH, NO_HANDLE, STATUS_KILLED, SystemInfo,
+    call, mode, right, setting, Entry, Error, SpawnArgs, Stat, MAX_ARG, MAX_CLIP, MAX_HANDLES, MAX_IO,
+    MAX_MESSAGE, MAX_NOTICE, MAX_PATH, NO_HANDLE, STATUS_KILLED, SystemInfo,
 };
 
 const IA32_STAR: u32 = 0xc000_0081;
@@ -165,9 +165,7 @@ fn run(p: &Process, n: u64, [a, b, c, d, e]: [u64; 5]) -> Result<u64, Error> {
         }
         call::TIME => Ok(time::wall()),
         call::WINDOW => {
-            if !matches!(p.handles.lock().get(handle(a)?, right::WRITE)?.object, Object::Desktop) {
-                return Err(Error::BadHandle);
-            }
+            find_desktop(p, a)?;
             let raw = copy_in(p, b, size_of::<WindowArgs>() as u64, size_of::<WindowArgs>())?;
             // Plain integers, so any bytes are valid.
             let args: WindowArgs = unsafe { core::ptr::read_unaligned(raw.as_ptr() as *const _) };
@@ -212,11 +210,15 @@ fn run(p: &Process, n: u64, [a, b, c, d, e]: [u64; 5]) -> Result<u64, Error> {
             find_system(p, a, right::READ)?;
             let (idle, time) = sched::load();
             let (free, total) = mem::frame::stats();
+            let (disk_free, disk) = files::with(|fs| Ok(fs.space()))?;
             let info = SystemInfo {
                 time,
                 idle,
                 memory: total as u64 * mem::PAGE,
                 memory_free: free as u64 * mem::PAGE,
+                disk,
+                disk_free,
+                lasting: files::lasting() as u64,
             };
             p.write(b, bytes_of(&info)).map(|_| 0)
         }
@@ -225,13 +227,52 @@ fn run(p: &Process, n: u64, [a, b, c, d, e]: [u64; 5]) -> Result<u64, Error> {
             process::end(b).map(|_| 0)
         }
         call::LAUNCH => {
-            if !matches!(p.handles.lock().get(handle(a)?, right::WRITE)?.object, Object::Desktop) {
-                return Err(Error::BadHandle);
-            }
+            find_desktop(p, a)?;
             let name = copy_in(p, b, c, MAX_NAME)?;
             desktop::request(&name, copy_in(p, d, e, MAX_ARG)?).map(|_| 0)
         }
+        call::SETTINGS => {
+            if !matches!(p.handles.lock().get(handle(a)?, 0)?.object, Object::Desktop | Object::System | Object::Settings) {
+                return Err(Error::BadHandle);
+            }
+            let all = settings::all();
+            p.write(b, bytes_of(&all)).map(|_| all.len() as u64)
+        }
+        call::SET => {
+            if !matches!(p.handles.lock().get(handle(a)?, right::WRITE)?.object, Object::Settings) {
+                return Err(Error::BadHandle);
+            }
+            let value = i32::try_from(c as i64).map_err(|_| Error::BadArgument)?;
+            settings::set(b.min(setting::COUNT as u64) as usize, value).map(|_| 0)
+        }
+        call::COPY => {
+            find_desktop(p, a)?;
+            clip::copy(p.id, copy_in(p, b, c, MAX_CLIP)?).map(|_| 0)
+        }
+        call::PASTE => {
+            find_desktop(p, a)?;
+            let text = clip::paste(p.id)?;
+            if text.len() as u64 > c {
+                return Err(Error::TooBig);
+            }
+            p.write(b, &text).map(|_| text.len() as u64)
+        }
+        call::NOTIFY => {
+            find_desktop(p, a)?;
+            desktop::notice(&p.name, copy_in(p, b, c, MAX_NOTICE)?).map(|_| 0)
+        }
+        call::PRIORITY => {
+            find_system(p, a, right::KILL)?;
+            process::choose_low(b, c != 0).map(|_| 0)
+        }
         _ => Err(Error::BadCall),
+    }
+}
+
+fn find_desktop(p: &Process, h: u64) -> Result<(), Error> {
+    match p.handles.lock().get(handle(h)?, right::WRITE)?.object {
+        Object::Desktop => Ok(()),
+        _ => Err(Error::BadHandle),
     }
 }
 
@@ -289,6 +330,10 @@ fn write(p: &Process, h: u64, at: u64, len: u64) -> Result<u64, Error> {
     };
     let mut data = copy_in(p, at, len, MAX_WRITE)?;
     if bridge {
+        // The user may have forbidden it, whatever the service thinks.
+        if !settings::on(setting::MODEL) {
+            return Err(Error::Denied);
+        }
         bridge::write(&data);
         return Ok(len);
     }

@@ -2,9 +2,11 @@
 
 use core::arch::asm;
 use vos_abi::ui::{Event, Item, WindowArgs};
+use alloc::string::String;
 use alloc::vec::Vec;
 use vos_abi::{
-    call, mode, Entry, Error, ProcessInfo, SpawnArgs, Stat, SystemInfo, MAX_IO, MAX_LISTED, NO_HANDLE,
+    call, mode, setting, Entry, Error, ProcessInfo, SpawnArgs, Stat, SystemInfo, MAX_CLIP, MAX_IO, MAX_LISTED, MAX_NOTICE,
+    NO_HANDLE,
 };
 
 pub type Result<T> = core::result::Result<T, Error>;
@@ -250,6 +252,41 @@ pub fn system(system: Handle) -> Result<SystemInfo> {
 /// Stop the process with this number, whoever started it.
 pub fn end(system: Handle, id: u64) -> Result<()> {
     call5(call::END, system.0 as u64, id, 0, 0, 0).map(drop)
+}
+
+/// Give a program a smaller share of the processor, or its normal one.
+pub fn slow_down(system: Handle, id: u64, low: bool) -> Result<()> {
+    call5(call::PRIORITY, system.0 as u64, id, low as u64, 0, 0).map(drop)
+}
+
+/// What the user has set, in the order of `setting::ALL`. `any` is the desktop, the
+/// system or the settings.
+pub fn settings(any: Handle) -> Result<[i32; setting::COUNT]> {
+    let mut all = [0; setting::COUNT];
+    call5(call::SETTINGS, any.0 as u64, all.as_mut_ptr() as u64, 0, 0, 0)?;
+    Ok(all)
+}
+
+pub fn set(settings: Handle, which: usize, value: i32) -> Result<()> {
+    call5(call::SET, settings.0 as u64, which as u64, value as i64 as u64, 0, 0).map(drop)
+}
+
+/// Put text on the clipboard. Only while one of our windows has the keyboard.
+pub fn copy(desktop: Handle, text: &str) -> Result<()> {
+    call5(call::COPY, desktop.0 as u64, text.as_ptr() as u64, text.len() as u64, 0, 0).map(drop)
+}
+
+pub fn paste(desktop: Handle) -> Result<String> {
+    let mut data = alloc::vec![0; MAX_CLIP];
+    let n = call5(call::PASTE, desktop.0 as u64, data.as_mut_ptr() as u64, data.len() as u64, 0, 0)?;
+    data.truncate(n as usize);
+    Ok(String::from_utf8(data).unwrap_or_default())
+}
+
+/// Show a notification under the name of this app.
+pub fn notify(desktop: Handle, line: &str) -> Result<()> {
+    let line = &line.as_bytes()[..line.len().min(MAX_NOTICE)];
+    call5(call::NOTIFY, desktop.0 as u64, line.as_ptr() as u64, line.len() as u64, 0, 0).map(drop)
 }
 
 /// Ask the desktop to open an app, as if from the launcher.

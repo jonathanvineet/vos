@@ -30,13 +30,10 @@ impl Desk {
         self.themes = if self.themes.is_some() { None } else { Some(theme::chosen()) };
         self.damage_panel(self.themes_rect());
         self.damage.add(rect(0, 0, self.w, BAR));
-        if self.themes.is_none() {
-            theme::keep();
-        }
     }
 
     fn choose_theme(&mut self, i: usize) {
-        theme::choose(i);
+        let _ = settings::set(setting::THEME, i as i32);
         self.themes = Some(i);
         self.damage_panel(self.themes_rect());
         log!("desktop: theme {}", THEMES[i].name);

@@ -6,9 +6,10 @@
 //! greys, and another theme is only another table: no window is drawn again.
 
 use crate::canvas::Shared;
-use crate::{files, log, sched, time};
+use crate::{settings, time};
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use vos_abi::setting;
 
 pub type Pixel = u32;
 
@@ -52,39 +53,40 @@ pub struct Theme {
 
 const STOPS: [u32; 5] = [0, 23, 58, 152, 255];
 
-pub static THEMES: [Theme; 6] = [
+/// In the order of `setting::THEMES`.
+pub static THEMES: [Theme; setting::THEMES.len()] = [
     Theme {
-        name: "Dark Knight",
+        name: setting::THEMES[0],
         about: "Gunmetal and signal yellow",
         ramp: [[0, 0, 1], [17, 22, 30], [45, 56, 72], [140, 153, 170], [255, 255, 255]],
         accent: [255, 200, 20],
     },
     Theme {
-        name: "Detective",
+        name: setting::THEMES[1],
         about: "Midnight blue and yellow",
         ramp: [[0, 0, 5], [11, 23, 58], [30, 54, 120], [140, 162, 212], [255, 255, 255]],
         accent: [255, 214, 38],
     },
     Theme {
-        name: "Batcave",
+        name: setting::THEMES[2],
         about: "Deep water and cyan",
         ramp: [[0, 1, 2], [6, 27, 32], [18, 66, 76], [128, 168, 174], [250, 255, 255]],
         accent: [46, 226, 214],
     },
     Theme {
-        name: "Joker",
+        name: setting::THEMES[3],
         about: "Purple and acid green",
         ramp: [[2, 0, 4], [31, 15, 47], [71, 38, 110], [172, 146, 200], [255, 253, 255]],
         accent: [132, 242, 54],
     },
     Theme {
-        name: "Red Hood",
+        name: setting::THEMES[4],
         about: "Charcoal and crimson",
         ramp: [[1, 0, 0], [28, 19, 21], [68, 45, 48], [172, 149, 150], [255, 253, 252]],
         accent: [246, 62, 54],
     },
     Theme {
-        name: "Noir",
+        name: setting::THEMES[5],
         about: "Black and white",
         ramp: [[0, 0, 0], [23, 23, 23], [58, 58, 58], [152, 152, 152], [255, 255, 255]],
         accent: [226, 226, 226],
@@ -97,6 +99,14 @@ type Look = [[i32; 3]; 6];
 fn look(t: &Theme) -> Look {
     let c = |c: Colour| c.map(|v| v as i32 * 256);
     [c(t.ramp[0]), c(t.ramp[1]), c(t.ramp[2]), c(t.ramp[3]), c(t.ramp[4]), c(t.accent)]
+}
+
+/// The chosen theme as it is to be shown: darker, or warmer, if that is set.
+fn goal() -> Look {
+    let (bright, warm) = (settings::get(setting::BRIGHTNESS), settings::get(setting::WARMTH));
+    // Of each colour in 1/256. Blue goes first.
+    let part = [256, 256 - warm * 56 / 100, 256 - warm * 140 / 100].map(|p| p * bright / 100);
+    look(&THEMES[chosen()]).map(|c| core::array::from_fn(|i| c[i] * part[i] / 256))
 }
 
 fn pack(c: [i32; 3]) -> u32 {
@@ -135,10 +145,9 @@ static TABLE: Shared<Table> = Shared(UnsafeCell::new([0; STEPS * 256]));
 static NOW: Shared<Look> = Shared(UnsafeCell::new([[0; 3]; 6]));
 static FROM: Shared<Look> = Shared(UnsafeCell::new([[0; 3]; 6]));
 
-static CHOSEN: AtomicUsize = AtomicUsize::new(0);
-/// When it was chosen, and whether the table has got there.
+/// What the table is on its way to, or has reached, since when, and which of them.
+static GOAL: Shared<Look> = Shared(UnsafeCell::new([[0; 3]; 6]));
 static SINCE: AtomicU64 = AtomicU64::new(0);
-static SHOWN: AtomicUsize = AtomicUsize::new(usize::MAX);
 static MOVING: AtomicBool = AtomicBool::new(false);
 const CHANGE_US: u64 = 420_000;
 
@@ -154,19 +163,18 @@ fn fill(l: &Look) {
 
 /// Before anything is shown.
 pub fn init() {
-    let l = look(&THEMES[0]);
-    unsafe { *NOW.0.get() = l };
-    SHOWN.store(0, Relaxed);
+    let l = goal();
+    unsafe { (*NOW.0.get(), *GOAL.0.get()) = (l, l) };
     fill(&l);
 }
 
 /// Move the table on towards the chosen theme. Says whether it changed, so that all
 /// of the screen has to be copied again. Only for whoever has the screen.
 pub fn step() -> bool {
-    let goal = CHOSEN.load(Relaxed);
-    let (now, from) = unsafe { (&mut *NOW.0.get(), &mut *FROM.0.get()) };
-    if SHOWN.load(Relaxed) != goal {
-        SHOWN.store(goal, Relaxed);
+    let (now, from, to) = unsafe { (&mut *NOW.0.get(), &mut *FROM.0.get(), &mut *GOAL.0.get()) };
+    let goal = goal();
+    if *to != goal {
+        *to = goal;
         SINCE.store(time::micros(), Relaxed);
         MOVING.store(true, Relaxed);
         *from = *now;
@@ -175,7 +183,6 @@ pub fn step() -> bool {
         return false;
     }
     let t = crate::splash::ease(time::micros() - SINCE.load(Relaxed), CHANGE_US) as i32;
-    let to = look(&THEMES[goal]);
     *now = core::array::from_fn(|i| between(from[i], to[i], t, 256));
     MOVING.store(t < 256, Relaxed);
     fill(now);
@@ -187,7 +194,7 @@ pub fn moving() -> bool {
 }
 
 pub fn chosen() -> usize {
-    CHOSEN.load(Relaxed)
+    settings::get(setting::THEME) as usize
 }
 
 pub fn table() -> &'static Table {
@@ -212,58 +219,4 @@ fn sample(p: Pixel) -> u32 {
 /// `p` as theme `i` shows it, whichever is chosen.
 pub fn as_in(i: usize, p: Pixel) -> Pixel {
     OTHER | (p & 0x007f_00ff) | (i as u32) << 8
-}
-
-// --- remembering it ---------------------------------------------------------
-
-const FILE: &str = "system/theme";
-static SAVED: AtomicUsize = AtomicUsize::new(0);
-static SAVING: AtomicBool = AtomicBool::new(false);
-
-/// Show the theme that was chosen last time. Needs the files.
-pub fn load() {
-    let mut name = [0; 32];
-    let read = files::with(|fs| {
-        let id = fs.find(vos_fs::ROOT, FILE)?;
-        fs.read(id, 0, &mut name)
-    });
-    let Ok(n) = read else { return };
-    if let Some(i) = THEMES.iter().position(|t| t.name.as_bytes() == name[..n].trim_ascii()) {
-        SAVED.store(i, Relaxed);
-        CHOSEN.store(i, Relaxed);
-        log!("theme: {}", THEMES[i].name);
-    }
-}
-
-pub fn choose(i: usize) {
-    CHOSEN.store(i % THEMES.len(), Relaxed);
-}
-
-/// Remember the chosen theme. The desktop must not wait for files, so a thread does.
-pub fn keep() {
-    if SAVED.load(Relaxed) != chosen() && !SAVING.swap(true, Relaxed) {
-        sched::spawn(sched::NORMAL, save, 0);
-    }
-}
-
-extern "C" fn save(_: usize) {
-    loop {
-        let i = chosen();
-        let now = time::wall();
-        let done = files::with(|fs| {
-            let id = fs.find(vos_fs::ROOT, FILE).or_else(|_| fs.create(vos_fs::ROOT, FILE, false, now))?;
-            fs.truncate(id, 0, now)?;
-            fs.write(id, 0, THEMES[i].name.as_bytes(), now)
-        });
-        match done {
-            Ok(()) => log!("theme: {}, saved", THEMES[i].name),
-            Err(_) => log!("theme: {}, but it could not be saved", THEMES[i].name),
-        }
-        SAVED.store(i, Relaxed);
-        SAVING.store(false, Relaxed);
-        // It may have changed again meanwhile.
-        if chosen() == i || SAVING.swap(true, Relaxed) {
-            return;
-        }
-    }
 }

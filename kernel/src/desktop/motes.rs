@@ -146,12 +146,16 @@ impl Desk {
         if self.show_history {
             all.push(self.history_rect().shaded());
         }
-        all.push(self.themes_rect().shaded());
+        for r in [self.themes_rect(), self.menu_rect()] {
+            if !r.is_empty() {
+                all.push(r.shaded());
+            }
+        }
         if self.switcher.is_some() {
             all.push(self.switcher_rect().shaded());
         }
         all.extend((0..self.notes.len()).map(|i| self.note_rect(i).shaded()));
-        if self.crash.is_some() {
+        if self.question.is_some() || self.is_leaving() {
             all.push(self.screen());
         }
         all
@@ -181,8 +185,8 @@ impl Desk {
             let r = if self.panel_rect().is_empty() { self.bar() } else { self.panel_rect() };
             (r.x + r.w / 2, r.y)
         });
-        let awake = now < m.touched + REST_US;
-        let mut tries = if awake { 4 } else { 0 };
+        let wanted = settings::on(setting::MOTES);
+        let mut tries = if wanted && now < m.touched + REST_US { 4 } else { 0 };
         for i in 0..MOST {
             let mut x = m.all[i];
             if x.life == 0 {
@@ -225,7 +229,7 @@ impl Desk {
             (x.vx, x.vy) = (x.vx.clamp(-1800, 1800), x.vy.clamp(-1800, 1800));
             (x.x, x.y, x.age) = (x.x + x.vx, x.y + x.vy, x.age + 1);
             let r = x.area();
-            if x.age >= x.life || !inside.covers(&r) || !free(&r) {
+            if !wanted || x.age >= x.life || !inside.covers(&r) || !free(&r) {
                 x.life = 0;
             } else {
                 x.draw(self.w);

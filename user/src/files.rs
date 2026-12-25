@@ -10,10 +10,13 @@ use vos_abi::{Error, Stat, MAX_IO};
 pub const DESKTOP: Handle = Handle(1);
 pub const HOME: Handle = Handle(2);
 pub const DISK: Handle = Handle(3);
-/// Only for the terminal and the system monitor.
+/// Only for the terminal, the task manager and the settings.
 pub const SYSTEM: Handle = Handle(4);
-/// Only for the terminal.
+/// Only for the settings.
+pub const SETTINGS: Handle = Handle(5);
+/// Only for the terminal, which may change settings too.
 pub const SPAWNER: Handle = Handle(5);
+pub const TERMINAL_SETTINGS: Handle = Handle(6);
 
 /// `path` as seen from the folder `from`, absolute and without `.` or `..`.
 pub fn resolve(from: &str, path: &str) -> String {

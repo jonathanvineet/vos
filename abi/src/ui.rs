@@ -59,15 +59,20 @@ pub mod icon {
     pub const WARNING: u8 = 7;
     pub const TERMINAL: u8 = 8;
     pub const FILES: u8 = 9;
-    pub const COUNT: u8 = 10;
-    pub const SIZES: [i16; 4] = [32, 64, 96, 128];
+    pub const SETTINGS: u8 = 10;
+    pub const CALCULATOR: u8 = 11;
+    pub const CLOCK: u8 = 12;
+    pub const TRASH: u8 = 13;
+    pub const COUNT: u8 = 14;
+    pub const SIZES: [i16; 6] = [20, 32, 44, 64, 96, 128];
 }
 
 /// Roundest corner there is, in pixels.
 pub const MAX_RADIUS: u8 = 20;
 
 pub mod kind {
-    /// A solid rectangle with corners of radius `style`.
+    /// A solid rectangle with corners of radius `style`. With `flags` it is a
+    /// sample of theme `flags - 1`, whichever is chosen, and has no round corners.
     pub const FILL: u8 = 0;
     /// A border, `style` pixels thick, inside the rectangle, whose corners have
     /// radius `flags`.

@@ -11,7 +11,7 @@ use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use vos_abi::ui::*;
-use vos_abi::Error;
+use vos_abi::{setting, Error};
 
 /// Windows in the whole system, and those of one program with its children.
 /// The contents of all of them together fit easily in the kernel's heap.
@@ -33,6 +33,8 @@ pub struct Window {
     pub wanted: (i32, i32),
     inner: Lock<Inner>,
     account: Arc<AtomicUsize>,
+    /// How many its own program has open.
+    own: Arc<AtomicUsize>,
     owner: Weak<Process>,
 }
 
@@ -87,6 +89,7 @@ pub fn open(p: &Arc<Process>, title: Vec<u8>, (w, h): (u32, u32)) -> Result<Arc<
         account.fetch_sub(1, Ordering::Relaxed);
         return Err(Error::Limit);
     }
+    p.own_windows.fetch_add(1, Ordering::Relaxed);
     let window = Arc::new(Window {
         app: p.name.clone(),
         wanted: (w.min(4096) as i32, h.min(4096) as i32),
@@ -100,6 +103,7 @@ pub fn open(p: &Arc<Process>, title: Vec<u8>, (w, h): (u32, u32)) -> Result<Arc<
             waiter: None,
         }),
         account: p.windows.clone(),
+        own: p.own_windows.clone(),
         owner: Arc::downgrade(p),
     });
     NEW.lock().push(window.clone());
@@ -111,6 +115,7 @@ impl Drop for Window {
     fn drop(&mut self) {
         WINDOWS.fetch_sub(1, Ordering::Relaxed);
         self.account.fetch_sub(1, Ordering::Relaxed);
+        self.own.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -144,6 +149,7 @@ fn check(items: &[Item], text: &[u8]) -> Result<(), Error> {
     for i in items {
         let ok = i.kind < kind::COUNT && i.colour < COLOURS && i.w >= 0 && i.h >= 0;
         let cost = match i.kind {
+            kind::FILL if i.flags as usize > setting::THEMES.len() || i.flags > 0 && i.style > 0 => return Err(Error::BadArgument),
             // No screen is larger than this, and the rest is clipped away.
             kind::FILL => (i.w.min(1280) as u64) * (i.h.min(800) as u64),
             kind::FRAME => 2 * (i.w.min(1280) as u64 + i.h.min(800) as u64) * i.style as u64,
@@ -230,6 +236,11 @@ impl Owner {
 
 /// For the desktop.
 impl Window {
+    /// Number of the process that opened it.
+    pub fn process(&self) -> u64 {
+        self.owner.upgrade().map_or(0, |p| p.id)
+    }
+
     pub fn closed(&self) -> bool {
         self.inner.lock().closed
     }
@@ -238,6 +249,11 @@ impl Window {
     pub fn changes(&self) -> Option<(String, Arc<Scene>)> {
         let mut s = self.inner.lock();
         core::mem::take(&mut s.changed).then(|| (s.title.clone(), s.scene.clone()))
+    }
+
+    /// It was asked to close a good while ago, and has not even read that.
+    pub fn deaf(&self) -> bool {
+        self.inner.lock().asked.is_some_and(|t| time::micros() >= t + PATIENCE_US)
     }
 
     /// Ask the program to close it. If it has had a good while and has not even

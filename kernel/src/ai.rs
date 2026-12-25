@@ -13,7 +13,7 @@ use crate::object::{self, Endpoint, Handle, Message, Object};
 use crate::process::{self, Process};
 use crate::sched::{self, Tid};
 use crate::sync::Lock;
-use crate::{bridge, desktop, files, log, mem, time, window};
+use crate::{bridge, desktop, files, log, mem, settings, time, window};
 use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -21,7 +21,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::AtomicUsize;
 use vos_abi::plan::{ask, step, tell, MAX_CONTENT, MAX_LINE, MAX_PATHS, MAX_SAY, MAX_STEPS, MAX_STEP_PATH};
-use vos_abi::{plan, right, Error, MAX_MESSAGE};
+use vos_abi::{plan, right, setting, Error, MAX_MESSAGE};
 use vos_fs::{Id, ROOT};
 
 /// How long the service may take over a plan.
@@ -221,8 +221,10 @@ enum Act {
     Append(String, String),
     Move(String, String),
     Copy(String, String),
+    Set(usize, i32),
     Delete(Vec<String>),
     Stop(u64),
+    Power(bool),
 }
 
 impl Act {
@@ -232,7 +234,7 @@ impl Act {
     }
     /// It cannot be undone, so the user is asked about it on its own.
     fn asks(&self) -> bool {
-        matches!(self, Act::Delete(_) | Act::Stop(..))
+        matches!(self, Act::Delete(_) | Act::Stop(..) | Act::Power(_))
     }
 }
 
@@ -339,6 +341,16 @@ fn check(fields: &[&str]) -> Result<(Act, Row), String> {
             let line = format!("Copy {}", name(&a));
             (Act::Copy(a, b), line, "Change files")
         }
+        (step::SET, [key, value]) => {
+            let which = setting::find(key).ok_or("there is no such setting")?;
+            let s = &setting::ALL[which];
+            let to = s.parse(value).ok_or("a setting cannot have that value")?;
+            let say = |v| s.name(v).map_or_else(|| format!("{v}"), String::from);
+            at("", &format!("{} is {} now", s.key, say(settings::get(which))));
+            // Only our words: the value has been read, and is written again.
+            let line = format!("Set {} to {}", s.title.to_ascii_lowercase(), say(to));
+            (Act::Set(which, to), line, "Change settings")
+        }
         (step::DELETE, paths) if (1..=MAX_PATHS).contains(&paths.len()) => {
             let paths = paths.iter().map(|p| home(p)).collect::<Result<Vec<_>, _>>()?;
             for p in &paths {
@@ -355,11 +367,17 @@ fn check(fields: &[&str]) -> Result<(Act, Row), String> {
             let line = format!("Stop {who}");
             (Act::Stop(id), line, "Stop programs")
         }
+        (step::POWER, [what @ ("off" | "restart")]) => {
+            let restart = *what == "restart";
+            at("", "Every window is closed first");
+            (Act::Power(restart), (if restart { "Restart VOS" } else { "Shut down VOS" }).to_string(), "Switch off")
+        }
         _ => return Err(format!("a step of kind {kind} did not make sense")),
     };
     let (no, warning) = match act {
         Act::Delete(ref p) if p.len() == 1 => ("Keep it", "This cannot be undone."),
         Act::Delete(_) => ("Keep them", "This cannot be undone."),
+        Act::Power(_) => ("Keep working", "You are asked about work that is not saved."),
         _ => ("Keep it running", "Work it has not saved is lost."),
     };
     let row = Row {
@@ -546,6 +564,8 @@ fn perform(act: &Act, asked: &[Stamp]) -> Result<Vec<String>, String> {
             });
             r.map_err(why)??;
         }
+        Act::Set(which, value) => settings::set(*which, *value).map_err(why)?,
+        Act::Power(restart) => desktop::leave(*restart),
         Act::Stop(id) => process::end(*id).map_err(|_| "it had already ended")?,
     }
     if !act.looks() {
@@ -563,7 +583,11 @@ fn list(folder: &str) -> Result<Vec<(String, bool)>, String> {
         let next = files::with(|fs| Ok(fs.next(id, after)?.map(|(n, s)| (n.to_string(), s.folder))));
         match next.map_err(|e| format!("{folder} {}", why(e)))? {
             Some(n) => all.push(n),
-            None => return Ok(all),
+            // What begins with a dot is not for people: the trash, unfinished files.
+            None => {
+                all.retain(|(n, _)| !n.starts_with('.'));
+                return Ok(all);
+            }
         }
     }
 }
@@ -941,7 +965,8 @@ impl Runner {
     /// its normal share of the processor. Never more, so it cannot hurt anyone
     /// else, and a waiting program still gets its turn in the end.
     fn priority(&mut self, id: &str, level: &str) {
-        let (Ok(id), true) = (id.parse(), self.allowed()) else { return };
+        let allowed = settings::on(setting::SHARE) && self.allowed();
+        let (Ok(id), true) = (id.parse(), allowed) else { return };
         let low = match level {
             "low" => true,
             "normal" => false,

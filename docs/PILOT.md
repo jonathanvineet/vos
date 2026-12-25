@@ -70,6 +70,9 @@ true. It can only suggest. You see every change first, as always.
 | Ctrl+Esc | open an app |
 | Alt+Tab | next window |
 | Alt+T | choose a theme |
+| Alt+S | settings |
+| Alt+M | system menu: restart, shut down |
+| Ctrl+Shift+Esc | task manager |
 | Alt+F4 | close a window |
 | Alt+Up, Alt+Down | fill the screen, or put away |
 | Alt+Left, Alt+Right | fill half the screen |
@@ -77,7 +80,11 @@ true. It can only suggest. You see every change first, as always.
 | Esc | close, or the safe answer |
 
 Apps: **Terminal** (type `help`), **Files**, **Editor** (Ctrl+S saves, Ctrl+Z
-undoes, Ctrl+K cuts a line), **System monitor**, **About VOS**.
+undoes, Ctrl+K cuts a line), **Task manager**
+(ends or slows down a program), **Settings** (type to search them), **About VOS**. In
+the terminal, `settings` lists what can be set and `set theme joker` sets it.
+
+Switch VOS off with the emblem at the top left. It asks about unsaved work.
 
 Apps can change files in `/home` and only look at the rest.
 
@@ -97,7 +104,8 @@ Apps can change files in `/home` and only look at the rest.
 - Network, sound, USB, printing, more than one processor core.
 - Copy and paste, or selecting text.
 - Letters outside plain English ones.
-- Show the time in your time zone by itself: it shows the clock it is given.
+- Show the time in your time zone by itself: it shows the clock it is given. Settings
+  can shift it.
 - Notice files damaged by a failing disk. The file system checks its own records,
   not the contents of files.
 

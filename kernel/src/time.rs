@@ -6,8 +6,9 @@
 //! the periodic interrupt.
 
 use crate::io::{inb, outb};
-use crate::{log, pic};
+use crate::{log, pic, settings};
 use core::sync::atomic::{AtomicU64, Ordering};
+use vos_abi::setting;
 
 const PIT_CH0: u16 = 0x40;
 const PIT_CMD: u16 = 0x43;
@@ -102,9 +103,11 @@ pub fn micros() -> u64 {
     d / hz * 1_000_000 + d % hz * 1_000_000 / hz
 }
 
-/// Seconds since 1970, by the battery-backed clock, which is taken to be UTC.
+/// Seconds since 1970, by the battery-backed clock and what the user adds to it.
+/// There are no time zones: it is taken as the time here.
 pub fn wall() -> u64 {
-    WALL_BASE.load(Ordering::Relaxed) + micros() / 1_000_000
+    let shift = settings::get(setting::SHIFT) as i64 * 60;
+    (WALL_BASE.load(Ordering::Relaxed) + micros() / 1_000_000).saturating_add_signed(shift)
 }
 
 /// Read the battery-backed clock. None if it makes no sense.

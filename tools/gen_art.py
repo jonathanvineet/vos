@@ -100,7 +100,8 @@ def gen_type():
 # --- icons ------------------------------------------------------------------
 
 SIZES = [20, 32, 44, 64, 96, 128]
-ICONS = ["emblem", "shield", "editor", "bell", "windows", "apps", "monitor", "warning", "terminal", "files"]
+ICONS = ["emblem", "shield", "editor", "bell", "windows", "apps", "monitor", "warning", "terminal", "files",
+         "settings", "calculator", "clock", "trash"]
 
 
 def outline():
@@ -166,6 +167,26 @@ def glyph(name, n, scale, stroke):
         line(53, 68, 75, 68)
     elif name == "files":
         line(21, 72, 21, 30, 42, 30, 50, 39, 79, 39, 79, 72, close=True)
+    elif name == "settings":  # three sliders
+        for y, knob in ((30, 62), (50, 37), (70, 57)):
+            line(22, y, knob - 7, y)
+            line(knob + 7, y, 78, y)
+            line(*arc(knob, y, 7, 0, 360))
+    elif name == "calculator":
+        box(27, 20, 73, 80, 6)
+        line(37, 34, 63, 34)
+        for x in (38, 50, 62):
+            for y in (51, 66):
+                line(x, y, x, y + 0.5, width=stroke * 1.7)
+    elif name == "clock":
+        line(*arc(50, 50, 29, 0, 360))
+        line(50, 33, 50, 51, 62, 58)
+    elif name == "trash":
+        line(23, 32, 77, 32)
+        line(41, 31, 43, 23, 57, 23, 59, 31)
+        line(29, 33, 33, 78, 67, 78, 71, 33)
+        line(44, 45, 45, 66)
+        line(56, 45, 55, 66)
     return np.asarray(m, np.float32) / 255
 
 
@@ -312,9 +333,9 @@ def sheet(type_, icons, emblem, ring):
     im[:510, 340:940] += np.concatenate([whole[:, ::-1], whole], 1)[90:]
     g, a = emblem
     paste(g, a, 640 - g.shape[1] // 2, 110)
-    for i, n in enumerate(ICONS):
-        paste(*icons[n, 96], 40 + i * 120, 330)
-        paste(*icons[n, 44], 60 + i * 60, 450)
+    for i, n in enumerate(ICONS[-13:]):
+        paste(*icons[n, 96], 10 + i * 90, 330)
+        paste(*icons[n, 44], 20 + i * 48, 450)
         paste(*icons[n, 32], 700 + i * 44, 456)
         paste(*icons[n, 20], 60 + i * 30, 508)
     for i, (name, *_) in enumerate(STYLES):

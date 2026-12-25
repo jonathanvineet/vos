@@ -11,7 +11,7 @@ Phase 1: a bootable hybrid BIOS/UEFI ISO that loads a bare-metal `no_std` Rust
 kernel and plays the Gotham boot splash on the framebuffer. The kernel manages
 its own memory, handles the timer, keyboard and mouse, runs preemptive threads,
 runs isolated programs in user mode, keeps files on a virtio disk, and shows a
-desktop with windows and core apps: terminal, files, editor and system monitor.
+desktop with windows and core apps: terminal, files, editor, task manager and settings.
 An AI service turns what the user types into plans: by fixed rules, and with
 `run-qemu.sh model` also by a language model on the host.
 
@@ -27,6 +27,9 @@ kernel/src/
   art.rs       the desktop's ground
   font.rs      looks up type drawn ahead of time (kernel/art/type.bin)
   theme.rs     the palette and the themes: what a pixel looks like on the display
+  settings.rs  what the user has set: checked, kept in /system/settings
+  clip.rs      the clipboard: only for the program that has the keyboard
+  power.rs     switching off and starting again, through ACPI
   time.rs      TSC clock, calibrated once against the PIT, and the tick
   sched.rs     threads, priorities with aging, preemption, sleep, park
   process.rs   processes: start, end, wait, kill
@@ -40,6 +43,7 @@ kernel/src/
   window.rs    windows as programs hold them: contents, events, limits
   desktop.rs   window management, dock, launcher, dialogs, pointer
   desktop/plan.rs    the intent bar and the plan panel
+  desktop/menu.rs    the system menu, and closing everything before leaving
   desktop/motion.rs  windows and panels that move, at 60 frames a second
   desktop/themes.rs  the list of themes
   desktop/motes.rs   points of light on the ground, and their budget
@@ -138,6 +142,8 @@ exhaustion. The pilot plan and design decisions are in `docs/DESIGN.md`.
 - **A process's children end with it.** Only the kernel starts independent ones.
 - **Anything that waits for a process must check `process::stopping`**, or that
   process cannot be killed.
+- **A new setting is a line in `abi/src/setting.rs`**, and somewhere that reads it with
+  `settings::get`. Only `settings::set` changes one: it checks, tells the desktop, and saves.
 - **Interrupt handlers must not allocate or block.** Data they share with other
   code goes behind `sync::Lock`, held briefly.
 - **The kernel is soft-float.** It uses no vector registers, so trap entry does

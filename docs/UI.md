@@ -43,7 +43,7 @@ with. Detective, midnight blue and yellow. Batcave, deep water and cyan. Joker, 
 and acid green. Red Hood, charcoal and crimson. Noir, black and white. The half-lit disc
 at the right of the menu bar, or Alt+T, lists them; up and down show one at once, Enter
 keeps it. The colours cross over in 420 ms without anything being drawn again. The
-choice is kept in `/system/theme`.
+choice is the setting `theme`.
 
 Accent is a signal, never a surface: buttons, edges, lights and points, but no panel
 or window is filled with it. Behind the emblem it is the light in the sky.
@@ -62,7 +62,7 @@ pixel; `abi/src/advance.rs` has the widths, which programs need too.
 | Strong | 13 | 620 | 10 | 18 | titles, the button that Enter means |
 | Input | 16.5 | 420 | 12 | 24 | intent bar, search, dialog titles |
 | Head | 22 | 600 | 16 | 28 | About, the stop screen |
-| Figure | 27.5 | 380 | 20 | 34 | system monitor numbers |
+| Figure | 27.5 | 380 | 20 | 34 | task manager numbers |
 | Mono | 13.3 | 430 | 10 | 18 | cells of exactly 8 px |
 
 Measure text with `ui::measure` and cut it with `ui::fitting`; never count
@@ -104,7 +104,7 @@ the AI state, the clock, then the disc that opens the themes. The AI slot names 
 `ACCENT` square precedes it: text may leave the machine.
 
 **Shelf.** 44 px icons, pitch 50, from its left edge: launcher, Files, Terminal,
-Editor, System monitor, open windows. Then the intent bar, then notifications.
+Editor, Task manager, Settings, open windows. Then the intent bar, then notifications.
 Nothing on it ever changes place. Apps, bar and bell are a pod each. A line of light
 under an app means it has a window, a wider one that it is in front.
 Pressing an app opens it, brings its window forward, goes through its windows, or
@@ -248,11 +248,20 @@ current one `ICE`. Current line `SLATE`. Text `ICE`; comments `FOG`; headings an
 keywords `SIGNAL`; nothing else is highlighted. Status line, 24 px: "Saved" or
 "Not saved", then "Line 12, column 4".
 
-**System monitor.** Default 640x440. Two 80 px tiles, CPU and memory: Label
-heading, Figure value, and a graph of the last 60 seconds as 1 px `FOG` columns
-with the newest `SIGNAL`. Below, the process list: name, state, CPU, memory. "Stop
-process" is disabled for system processes with the reason shown. The AI service is
-listed like any other process.
+**Task manager.** Default 760x500. Processes: groups for apps, background and system;
+a press on a head sorts by it; typing filters; 'Slow down' gives a program a smaller
+share and 'End task' asks first. The system itself can be neither. Performance: a card
+each for processor, memory and disk, and the last 60 seconds of the chosen one.
+
+**Settings.** Default 760x520. Sections and a search field at the left, 196 px. A row a
+setting: name, what it does, and at the right a switch, a slider or a choice. It holds
+at once; there is no Apply. Typing searches all sections. Every setting is one line in
+`abi/src/setting.rs`, which the app, the terminal and the AI service all read.
+
+**System menu.** A press on the emblem, Alt+M or Ctrl+Alt+Delete. Restart and Shut down
+ask first, with the safe answer focused. Then every window is asked to close, so unsaved
+work is asked about, and one that does not listen is ended. Files are on the disk
+before the machine is switched off.
 
 ## Notifications
 

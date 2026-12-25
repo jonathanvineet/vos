@@ -53,11 +53,15 @@ pub mod step {
     pub const MOVE: u8 = 13;
     /// from, to. There must be nothing at `to`.
     pub const COPY: u8 = 14;
+    /// key and value of a setting, as `setting::Setting::parse` reads them
+    pub const SET: u8 = 15;
     // These cannot be undone, so the user is also asked about each one.
     /// paths, in the order to delete them
     pub const DELETE: u8 = 20;
     /// process number in decimal
     pub const STOP: u8 = 21;
+    /// "off" or "restart"
+    pub const POWER: u8 = 22;
 }
 
 pub const MAX_STEPS: usize = 16;

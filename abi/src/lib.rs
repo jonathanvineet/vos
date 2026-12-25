@@ -9,6 +9,7 @@
 
 mod advance;
 pub mod plan;
+pub mod setting;
 pub mod ui;
 
 /// System call numbers.
@@ -77,8 +78,21 @@ pub mod call {
     pub const END: u64 = 29;
     /// (desktop, name, len, argument, len) asks the desktop to open an app
     pub const LAUNCH: u64 = 30;
+    /// (desktop, system or settings, *[i32; setting::COUNT]) every value
+    pub const SETTINGS: u64 = 31;
+    /// (settings, number, value)
+    pub const SET: u64 = 32;
+    /// (desktop, ptr, len) puts text on the clipboard. Only for the program
+    /// whose window has the keyboard, and so is `PASTE`.
+    pub const COPY: u64 = 33;
+    /// (desktop, ptr, capacity) -> length
+    pub const PASTE: u64 = 34;
+    /// (desktop, ptr, len) shows a notification under the name of the app
+    pub const NOTIFY: u64 = 35;
+    /// (system, number, 1 for a smaller share of the processor or 0)
+    pub const PRIORITY: u64 = 36;
     /// One more than the highest number.
-    pub const COUNT: u64 = 31;
+    pub const COUNT: u64 = 37;
 }
 
 /// Why a call failed. Returned negated.
@@ -160,6 +174,25 @@ pub fn calendar(t: u64) -> (u64, u64, u64, u64, u64, u64) {
     (yoe + era * 400 + (m <= 2) as u64, m, d, s / 3600, s / 60 % 60, s % 60)
 }
 
+/// 0 for Monday. `t` is in seconds since 1970, which began on a Thursday.
+pub fn weekday(t: u64) -> usize {
+    ((t / 86_400 + 3) % 7) as usize
+}
+
+pub const DAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+pub const MONTHS: [&str; 12] = [
+    "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December",
+];
+
+/// Days in a month.
+pub fn days_in(year: u64, month: u64) -> u64 {
+    match month {
+        2 => 28 + (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)) as u64,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
 /// What a handle allows its holder to do.
 pub mod right {
     pub const READ: u32 = 1 << 0;
@@ -183,6 +216,10 @@ pub const MAX_NAME: usize = 100;
 /// Most that one `READ` or `WRITE_AT` transfers.
 pub const MAX_IO: usize = 64 * 1024;
 pub const MAX_HANDLES: usize = 64;
+/// Most that the clipboard holds.
+pub const MAX_CLIP: usize = 64 * 1024;
+/// Longest line of a notification.
+pub const MAX_NOTICE: usize = 120;
 
 /// Exit statuses are `u32`. These mark the ways of ending that are not `EXIT`.
 pub const STATUS_FAULT: u64 = 1 << 32; // plus the CPU exception number
@@ -247,8 +284,12 @@ pub struct ProcessInfo {
     /// Whether it wants the processor, as opposed to waiting for something.
     pub running: u32,
     pub system: u32,
+    /// It gets a smaller share of the processor.
+    pub low: u32,
+    /// How many windows it has open.
+    pub windows: u32,
     pub name_len: u32,
-    pub name: [u8; 28],
+    pub name: [u8; 20],
 }
 
 const _: () = assert!(core::mem::size_of::<ProcessInfo>() == 64);
@@ -275,4 +316,8 @@ pub struct SystemInfo {
     /// Bytes.
     pub memory: u64,
     pub memory_free: u64,
+    pub disk: u64,
+    pub disk_free: u64,
+    /// 0 if there is no disk, and files are lost when the machine stops.
+    pub lasting: u64,
 }
