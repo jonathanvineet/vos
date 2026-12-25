@@ -101,8 +101,8 @@ setting in the pilot.
 app's name at x=92 `ICE`. Right, in fixed slots so numbers never shift: AI state
 right-aligned to x=960, CPU at 992, memory at 1072, clock right-aligned to 1264
 in `SIGNAL`. The AI slot names the backend really answering: "AI: Rules (built
-in)", "AI: Bridge to <name>", "AI: Restarting", "AI: Off". When the bridge is on,
-an 8 px `SIGNAL` square precedes it: text is leaving the machine.
+in)", "AI: <model>", "AI: Restarting", "AI: Off". When there is a bridge, an 8 px
+`SIGNAL` square precedes it: text may leave the machine.
 
 **Dock.** 44x44 tiles at y=736. Launcher at x=16; open windows from x=68, pitch
 52, up to 4, then a "+N" tile that opens the window switcher; notifications at

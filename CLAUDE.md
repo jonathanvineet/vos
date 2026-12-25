@@ -12,7 +12,8 @@ kernel and plays the Gotham boot splash on the framebuffer. The kernel manages
 its own memory, handles the timer, keyboard and mouse, runs preemptive threads,
 runs isolated programs in user mode, keeps files on a virtio disk, and shows a
 desktop with windows and core apps: terminal, files, editor and system monitor.
-An AI service turns what the user types into plans, by fixed rules so far.
+An AI service turns what the user types into plans: by fixed rules, and with
+`run-qemu.sh model` also by a language model on the host.
 
 ## Layout
 
@@ -35,6 +36,7 @@ kernel/src/
   elf.rs       program loader
   files.rs     the mounted filesystem and its saver thread
   block.rs     virtio disk driver
+  bridge.rs    second serial port, which leads to a model on the host
   pci.rs       finding devices
   window.rs    windows as programs hold them: contents, events, limits
   desktop.rs   window management, dock, launcher, dialogs, pointer
@@ -77,6 +79,7 @@ Every file in `user/src/bin/` becomes a program in the boot image.
 ./scripts/build-iso.sh fast   # about a second after a change; not for testing
 ./scripts/run-qemu.sh         # BIOS boot
 ./scripts/run-qemu.sh uefi    # UEFI boot
+./scripts/run-qemu.sh model   # with a language model; ./scripts/get-model.sh first
 ```
 
 Homebrew puts rustup's shims in `/opt/homebrew/opt/rustup/bin`, which is not on
@@ -117,6 +120,10 @@ exhaustion. The pilot plan and design decisions are in `docs/DESIGN.md`.
   A new kind of step needs a number in `abi/src/plan.rs`, and in `ai.rs` a check,
   a description in our words, and a decision whether it only looks, changes, or
   cannot be undone. `rogue.rs` tries to get around all of this.
+- **The model gets only what the rules mark `unclear`**, and its answer goes
+  through `vos_rules::suggested`. `rules/src/bridge.rs` and `scripts/bridge.py`
+  are the two ends of one format: change them together. Never send the contents of
+  files without the user having been told.
 - **Nothing is allowed unseen.** `desktop/plan.rs` offers "Run" and "Yes" only
   once all of the question has been on the screen, and ignores held keys. Presses
   are handled in the order things are painted, topmost first. Every defect found

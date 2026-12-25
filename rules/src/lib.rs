@@ -9,6 +9,8 @@
 
 extern crate alloc;
 
+pub mod bridge;
+
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -42,6 +44,9 @@ pub struct Step {
 pub struct Answer {
     pub steps: Vec<Step>,
     pub say: Vec<String>,
+    /// The rules could not make sense of the words, so a model may try. Not set
+    /// when they did and the answer is no.
+    pub unclear: bool,
 }
 
 const HOME: &str = "/home";
@@ -62,25 +67,55 @@ const HELP: [&str; 9] = [
 
 /// Plan what `words` ask for.
 pub fn plan(words: &str, world: &dyn World) -> Answer {
-    let tokens = split(words);
-    let mut p = Planner { world, tokens, at: 0, steps: Vec::new(), made: Vec::new(), gone: Vec::new() };
-    let say = match p.everything() {
-        Ok(()) => return Answer { steps: p.steps, say: Vec::new() },
-        Err(Trouble::Help) => HELP.iter().map(|s| s.to_string()).collect(),
-        Err(Trouble::Ask(lines)) => lines,
+    let mut p = Planner::new(world, split(words));
+    let (say, unclear) = match p.everything() {
+        Ok(()) => return Answer { steps: p.steps, ..Answer::default() },
+        Err(Trouble::Help) => (HELP.iter().map(|s| s.to_string()).collect(), false),
+        Err(Trouble::Ask(lines)) => (lines, false),
+        Err(Trouble::Unclear(line)) => (alloc::vec![line], true),
     };
-    Answer { steps: Vec::new(), say }
+    Answer { steps: Vec::new(), say, unclear }
+}
+
+/// Check what a model suggests. Each step is an action and what it needs, and
+/// goes the same way as if the user had typed it, so the same rules hold. One
+/// that does not work refuses all of them.
+pub fn suggested(all: &[Vec<String>], world: &dyn World) -> Answer {
+    let mut p = Planner::new(world, Vec::new());
+    let r = all.iter().try_for_each(|s| p.suggestion(s)).and_then(|()| match p.steps.len() {
+        n if n > MAX_STEPS => ask(format!("That takes {n} steps, and one plan may have {MAX_STEPS}.")),
+        _ => Ok(()),
+    });
+    let line = match r {
+        Ok(()) => {
+            for s in &mut p.steps {
+                s.why = "The model understood your words this way.".to_string();
+            }
+            return Answer { steps: p.steps, ..Answer::default() };
+        }
+        Err(Trouble::Ask(lines)) => lines.join(" "),
+        Err(Trouble::Unclear(line)) => line,
+        Err(Trouble::Help) => "It made no sense.".to_string(),
+    };
+    let say = alloc::vec!["The model suggested something that does not work:".to_string(), line];
+    Answer { say, ..Answer::default() }
 }
 
 enum Trouble {
     Help,
     Ask(Vec<String>),
+    /// These words mean nothing to the rules.
+    Unclear(String),
 }
 
 type Plan<T> = Result<T, Trouble>;
 
 fn ask<T>(line: String) -> Plan<T> {
     Err(Trouble::Ask(alloc::vec![line]))
+}
+
+fn unclear<T>(line: String) -> Plan<T> {
+    Err(Trouble::Unclear(line))
 }
 
 #[derive(Clone, Debug)]
@@ -186,7 +221,43 @@ fn is_one_of(t: &Token, list: &[&str]) -> bool {
     !t.quoted && list.contains(&t.lower.as_str())
 }
 
-impl Planner<'_> {
+impl<'a> Planner<'a> {
+    fn new(world: &'a dyn World, tokens: Vec<Token>) -> Planner<'a> {
+        Planner { world, tokens, at: 0, steps: Vec::new(), made: Vec::new(), gone: Vec::new() }
+    }
+
+    /// Plan one suggested step.
+    fn suggestion(&mut self, s: &[String]) -> Plan<()> {
+        let s: Vec<&str> = s.iter().map(|s| s.as_str()).collect();
+        // Our words, and the model's as if in quotes: always names or text.
+        let ours = |t: &str| Token { text: t.to_string(), lower: t.to_string(), quoted: false, start: 0 };
+        let theirs = |t: &str| Token { text: t.to_string(), lower: t.to_ascii_lowercase(), quoted: true, start: 0 };
+        match s[..] {
+            ["open", what] => self.open(&[theirs(what)]),
+            ["find", word] if !word.is_empty() => self.step(step::FIND, String::new(), &[word, HOME]),
+            ["list", folder] => {
+                let folder = self.folder(folder)?;
+                self.step(step::LIST, String::new(), &[&folder])
+            }
+            ["report", what @ ("memory" | "running" | "time" | "disk")] => self.step(step::REPORT, String::new(), &[what]),
+            ["new_folder", path] => self.create(&[ours("folder"), ours("called"), theirs(path)]),
+            // It is there already: add to it. Nothing is ever replaced.
+            ["new_file", path, text] if !text.is_empty() && self.path(path).is_ok_and(|p| self.look(&p) == Some(false)) => {
+                self.append(&[theirs(text), ours("to"), theirs(path)])
+            }
+            ["new_file", path, text] => self.create(&[ours("called"), theirs(path), ours("saying"), theirs(text)]),
+            ["append", path, text] => self.append(&[theirs(text), ours("to"), theirs(path)]),
+            ["move", from, to] => self.relocate(&[theirs(from), ours("to"), theirs(to)], step::MOVE),
+            ["copy", from, to] => self.relocate(&[theirs(from), ours("to"), theirs(to)], step::COPY),
+            ["delete", ref paths @ ..] if !paths.is_empty() => {
+                let c: Vec<Token> = paths.iter().map(|p| theirs(p)).collect();
+                self.delete(&c)
+            }
+            ["stop", program] => self.stop(&[theirs(program)]),
+            _ => ask("It asked for something that does not exist.".to_string()),
+        }
+    }
+
     fn everything(&mut self) -> Plan<()> {
         if self.tokens.is_empty() {
             return Err(Trouble::Help);
@@ -255,7 +326,7 @@ impl Planner<'_> {
             "copy" | "duplicate" => self.relocate(rest, step::COPY),
             "stop" | "kill" | "end" | "close" | "quit" => self.stop(rest),
             "show" | "list" | "what" | "what's" | "whats" | "how" | "which" | "tell" => self.question(c),
-            _ => ask(format!("I do not know how to \"{}\". Type help to see what I understand.", phrase(c))),
+            _ => unclear(format!("I do not know how to \"{}\". Type help to see what I understand.", phrase(c))),
         }
     }
 
@@ -389,7 +460,7 @@ impl Planner<'_> {
         };
         let said = names(&c[i + 1..]);
         if said.is_empty() || said.len() > 1 {
-            return ask(format!("Which folder do you mean by \"{}\"?", phrase(&c[i + 1..])));
+            return unclear(format!("Which folder do you mean by \"{}\"?", phrase(&c[i + 1..])));
         }
         Ok((&c[..i], Some(self.folder(&said[0])?)))
     }
@@ -410,7 +481,7 @@ impl Planner<'_> {
             return self.open_log();
         }
         let (path, folder) = match self.existing(&said, None) {
-            Err(Trouble::Ask(l)) if l.len() == 1 => return ask(format!("There is no app or file called {said}.")),
+            Err(Trouble::Ask(l)) if l.len() == 1 => return unclear(format!("There is no app or file called {said}.")),
             other => other?,
         };
         let app = if folder { "files" } else { "editor" };
@@ -459,7 +530,7 @@ impl Planner<'_> {
         } else if has(&["can", "do"]) {
             return Err(Trouble::Help);
         } else {
-            return ask(format!("I cannot answer \"{}\" without a model. Type help to see what I can do.", phrase(c)));
+            return unclear(format!("I cannot answer \"{}\" without a model. Type help to see what I can do.", phrase(c)));
         };
         self.step(step::REPORT, format!("You asked about {}.", if report == "running" { "programs" } else { report }), &[report])
     }
@@ -478,7 +549,7 @@ impl Planner<'_> {
         let kind = if folder { "folder" } else { "file" };
         // Several words are only a name if the user said so.
         if said.is_empty() || c.len() > 1 && !marked {
-            return ask(format!("What should the {kind} be called? Say: make a {kind} called NAME."));
+            return unclear(format!("What should the {kind} be called? Say: make a {kind} called NAME."));
         }
         if folder && !text.is_empty() {
             return ask("A folder cannot hold text. Ask for a file instead.".to_string());
@@ -529,12 +600,12 @@ impl Planner<'_> {
 
     fn append(&mut self, c: &[Token]) -> Plan<()> {
         let Some(i) = c.iter().rposition(|t| is_one_of(t, &["to"])) else {
-            return ask("Which file should I add that to? Say: add WORDS to FILE.".to_string());
+            return unclear("Which file should I add that to? Say: add WORDS to FILE.".to_string());
         };
         let text = self.typed(&c[..i]);
         let said = phrase(strip(&c[i + 1..], &["the", "file", "note"]));
         if text.is_empty() || said.is_empty() {
-            return ask("Say: add WORDS to FILE.".to_string());
+            return unclear("Say: add WORDS to FILE.".to_string());
         }
         if text.len() > MAX_CONTENT {
             return ask("That text is too long for one step. Use the editor.".to_string());
@@ -547,12 +618,12 @@ impl Planner<'_> {
     fn relocate(&mut self, c: &[Token], kind: u8) -> Plan<()> {
         let verb = if kind == step::COPY { "copy" } else { "move" };
         let Some(i) = c.iter().rposition(|t| is_one_of(t, &["to", "into", "in", "as"])) else {
-            return ask(format!("Where to? Say: {verb} FILE to PLACE."));
+            return unclear(format!("Where to? Say: {verb} FILE to PLACE."));
         };
         let to = phrase(strip(&c[i + 1..], &["the", "folder"]));
         let from = names(strip(&c[..i], &["the", "file", "folder"]));
         if to.is_empty() || from.is_empty() {
-            return ask(format!("Say: {verb} FILE to PLACE."));
+            return unclear(format!("Say: {verb} FILE to PLACE."));
         }
         // To a folder that exists, or else to a new name.
         let (target, inside) = match self.existing(&to, Some(true)) {
@@ -625,7 +696,7 @@ impl Planner<'_> {
                     _ => 0,
                 };
                 let (Some(n), true) = (n, unit > 0) else {
-                    return ask("How old? Say, for example: older than 30 days.".to_string());
+                    return unclear("How old? Say, for example: older than 30 days.".to_string());
                 };
                 let age = n.checked_mul(unit).unwrap_or(u64::MAX);
                 // "in X" may come before or after the age.
@@ -656,10 +727,10 @@ impl Planner<'_> {
                             let e = format!("{}{e}", if e.starts_with('.') || w.starts_with('*') { "" } else { "." });
                             alloc::boxed::Box::new(move |n: &str| n.ends_with(&e))
                         }
-                        _ => return ask(format!("I do not know which files \"{asked}\" means.")),
+                        _ => return unclear(format!("I do not know which files \"{asked}\" means.")),
                     }
                 }
-                _ => return ask(format!("I do not know which files \"{asked}\" means.")),
+                _ => return unclear(format!("I do not know which files \"{asked}\" means.")),
             };
             let folder = folder.unwrap_or(HOME.to_string());
             let mut all = Vec::new();

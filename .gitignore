@@ -2,3 +2,6 @@
 /build
 /limine-boot
 .DS_Store
+
+# Fetched by scripts/get-model.sh
+/models/

@@ -3,7 +3,7 @@
 use crate::io::wrmsr;
 use crate::object::{self, Endpoint, Handle, Message, Object};
 use crate::process::{self, Process};
-use crate::{desktop, files, gdt, mem, sched, time, window};
+use crate::{bridge, desktop, files, gdt, mem, sched, time, window};
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -282,10 +282,16 @@ fn find_window(p: &Process, h: u64, need: u32) -> Result<Arc<window::Owner>, Err
 }
 
 fn write(p: &Process, h: u64, at: u64, len: u64) -> Result<u64, Error> {
-    if !matches!(p.handles.lock().get(handle(h)?, right::WRITE)?.object, Object::Console) {
-        return Err(Error::BadHandle);
-    }
+    let bridge = match p.handles.lock().get(handle(h)?, right::WRITE)?.object {
+        Object::Console => false,
+        Object::Bridge => true,
+        _ => return Err(Error::BadHandle),
+    };
     let mut data = copy_in(p, at, len, MAX_WRITE)?;
+    if bridge {
+        bridge::write(&data);
+        return Ok(len);
+    }
     // Printable text only, one line at a time and always labelled, so a program
     // cannot pass its output off as the kernel's.
     for b in data.iter_mut() {
@@ -455,6 +461,12 @@ fn open(p: &Process, h: u64, at: u64, len: u64, how: u64) -> Result<u64, Error> 
 }
 
 fn read(p: &Process, h: u64, at: u64, len: u64, offset: u64) -> Result<u64, Error> {
+    if matches!(p.handles.lock().get(handle(h)?, right::READ)?.object, Object::Bridge) {
+        let mut data = [0; 512];
+        let n = bridge::read(&mut data[..len.min(512) as usize]);
+        p.write(at, &data[..n])?;
+        return Ok(n as u64);
+    }
     let id = find_file(p, h, right::READ)?;
     // Only as much as there is, so a small read does not cost a large buffer.
     let size = files::with(|fs| fs.stat(id))?.size;

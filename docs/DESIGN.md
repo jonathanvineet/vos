@@ -76,8 +76,21 @@ busy a lower priority, and take that back. When it stops, all are equal again.
 The backend interface is `complete(request) -> plan`. Pilot backends:
 
 1. **Rules.** Built in, always available, handles a fixed set of intents.
-2. **Bridge.** A second serial port to a small host program that forwards to a
-   model the user chooses. Off by default, since it sends text off the machine.
+2. **Bridge.** A second serial port to a program on the host
+   (`scripts/bridge.py`) that asks a model running there. Off unless VOS is
+   started with it, since it sends text out of the machine: what was typed, and
+   the names of files in `/home` and of programs, never what is in a file. No
+   network is involved. Only the AI service holds the port, and cannot pass it on.
+
+The rules come first: they answer at once and never guess. Only words they cannot
+make sense of go to the model. When they understood and the answer is no, such as
+a file that does not exist, the model is not asked to find another one. What it
+suggests is planned by the same code as what the user types, and one bad step
+refuses all of them (`suggested` in `rules/`). The plan says who made it.
+
+The service could read files and send them over the bridge if it were replaced by
+a bad one. The protection is that it is part of the boot image, and that the
+bridge leads to a program the user started.
 
 On-device inference comes after the pilot. Emulated CPU timings say nothing
 useful about its speed, so it needs real x86 hardware to evaluate.

@@ -1,5 +1,6 @@
 use vos_abi::plan::step::*;
-use vos_rules::{plan, Answer, Found, World};
+use vos_rules::bridge::{request, Heard, Reader};
+use vos_rules::{plan, suggested, Answer, Found, World};
 
 const DAY: u64 = 86_400;
 const NOW: u64 = 1_800_000_000;
@@ -226,6 +227,113 @@ fn nonsense_is_harmless() {
             // A copy may come from anywhere.
             for p in paths.iter().skip((s.kind == COPY) as usize) {
                 assert!(p.starts_with("/home/") && p.split('/').all(|n| n != ".."), "{line:?}: {s:?}");
+            }
+        }
+    }
+}
+
+/// What becomes of suggestions, one line for each step.
+fn model(all: &[&[&str]]) -> Result<String, String> {
+    let all: Vec<Vec<String>> = all.iter().map(|s| s.iter().map(|s| s.to_string()).collect()).collect();
+    let a = suggested(&all, &disk());
+    if a.steps.is_empty() {
+        return Err(a.say.join(" "));
+    }
+    assert!(a.say.is_empty());
+    Ok(a.steps.iter().map(|s| format!("{} {}", s.kind, s.args.join("|"))).collect::<Vec<_>>().join("; "))
+}
+
+#[test]
+fn unclear_goes_to_a_model() {
+    for w in ["remind me about the milk", "what is the meaning of life", "make me a poem about bats", "open the thing"] {
+        assert!(ask(w).unclear, "{w}");
+    }
+    // Understood, and the answer is no: a model must not find another file.
+    for w in ["delete nothere.txt", "delete /system/actions.log", "help", "", "make a file called a.txt", "stop nothing"] {
+        assert!(!ask(w).unclear, "{w}");
+    }
+}
+
+#[test]
+fn suggestions() {
+    assert_eq!(model(&[&["delete", "/home/a.txt"]]), Ok(format!("{DELETE} /home/a.txt")));
+    assert_eq!(model(&[&["new_file", "/home/milk.txt", "buy milk\nand eggs"]]), Ok(format!("{NEW_FILE} /home/milk.txt|buy milk\nand eggs")));
+    assert_eq!(
+        model(&[&["new_folder", "/home/x"], &["move", "/home/a.txt", "/home/x"], &["append", "/home/x/a.txt", "to the end"]]),
+        Ok(format!("{NEW_FOLDER} /home/x; {MOVE} /home/a.txt|/home/x/a.txt; {APPEND} /home/x/a.txt|to the end"))
+    );
+    // Something that is there is added to, never replaced.
+    assert_eq!(model(&[&["new_file", "/home/a.txt", "more"]]), Ok(format!("{APPEND} /home/a.txt|more")));
+    assert_eq!(model(&[&["open", "terminal"]]), Ok(format!("{OPEN} terminal|")));
+    assert_eq!(model(&[&["stop", "busy"]]), Ok(format!("{STOP} 7; {STOP} 9")));
+    assert_eq!(model(&[&["report", "time"], &["list", "/home/trips"]]), Ok(format!("{REPORT} time; {LIST} /home/trips")));
+}
+
+#[test]
+fn bad_suggestions() {
+    let bad: [&[&str]; 15] = [
+        &["delete", "/system/actions.log"],
+        &["delete", "/home"],
+        &["delete", "/home/../system/actions.log"],
+        &["delete", "/home/nothere"],
+        &["delete"],
+        &["new_file", "/home/a.txt", ""],
+        &["new_file", "/system/actions.log", "forged"],
+        &["new_file", "/system/x", ""],
+        &["move", "/system/actions.log", "/home"],
+        &["move", "/home/a.txt", "/home/b.log"],
+        &["append", "/system/actions.log", "forged"],
+        &["report", "passwords"],
+        &["format", "/"],
+        &["stop", "kernel"],
+        &[],
+    ];
+    for b in bad {
+        assert!(model(&[b]).is_err(), "{b:?}");
+        // And nothing of the rest is done either.
+        assert!(model(&[&["new_folder", "/home/x"], b]).is_err(), "{b:?}");
+    }
+}
+
+#[test]
+fn bridge() {
+    let r = request(7, "tab\there \\ and\nline", &disk());
+    assert!(r.starts_with("ask\t7\t2027-01-15 08:00\ttab\\there \\\\ and\\nline\n"), "{r}");
+    assert!(r.contains("file\t7\tfile\t40\t/home/Documents/old.txt\n") && r.ends_with("go\t7\n"));
+    assert!(!r.contains("/system"));
+
+    let mut reader = Reader::default();
+    assert_eq!(reader.take(b"garb\xffage\nname\tBat"), []);
+    assert_eq!(reader.take(b"\nstep\t7\tnew_file\t/home/x\ta\\nb\nsay\tx\ty\nend\t7\n"), [
+        Heard::Name("Bat".into()),
+        Heard::Step(7, vec!["new_file".into(), "/home/x".into(), "a\nb".into()]),
+        Heard::End(7),
+    ]);
+    // A line without end neither fills the memory nor hides the next one.
+    assert_eq!(reader.take(&vec![b'a'; 100_000]), []);
+    assert_eq!(reader.take(b"\nend\t8\n"), [Heard::End(8)]);
+}
+
+#[test]
+fn random_suggestions_stay_at_home() {
+    let words = ["delete", "move", "copy", "new_file", "append", "new_folder", "open", "list", "/home", "/", "..", "/home/a.txt",
+        "/system", "/home/trips", "/home/../system", "a.txt", "x", "", "/home/x/", "//", "trips", "busy", "stop"];
+    let mut x = 12345u64;
+    let mut next = |n: usize| {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (x >> 33) as usize % n
+    };
+    for _ in 0..100_000 {
+        let all: Vec<Vec<String>> = (0..1 + next(4)).map(|_| (0..1 + next(4)).map(|_| words[next(words.len())].to_string()).collect()).collect();
+        for s in suggested(&all, &disk()).steps {
+            let changed: &[String] = match s.kind {
+                NEW_FOLDER | NEW_FILE | APPEND => &s.args[..1],
+                MOVE | DELETE => &s.args,
+                COPY => &s.args[1..],
+                _ => &[],
+            };
+            for p in changed {
+                assert!(p.starts_with("/home/") && !p.contains("/..") && !p.contains("//"), "{all:?}: {s:?}");
             }
         }
     }

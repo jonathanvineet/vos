@@ -15,7 +15,7 @@ use crate::process::{self, Process};
 use crate::sprite::{self, Icon};
 use crate::window::{self, Scene, Window};
 use crate::sync::Lock;
-use crate::{files, log, mem, sched, time};
+use crate::{bridge, files, log, mem, sched, time};
 use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::String;
@@ -1547,7 +1547,12 @@ impl Desk {
             let app = title.split(" - ").next().unwrap_or("").trim_start_matches('*');
             p.label(BODY, app.as_bytes(), line(92, 400), LEFT, ICE);
         }
-        p.label(BODY, self.ai_status().as_bytes(), line(self.w - 520, 200), RIGHT, FOG);
+        let ai = self.ai_status();
+        p.label(BODY, ai.as_bytes(), line(self.w - 520, 200), RIGHT, FOG);
+        if bridge::present() {
+            // What is asked may leave this machine.
+            p.fill(rect(self.w - 320 - width(BODY, ai.len()) - 16, 10, 8, 8), SIGNAL);
+        }
         p.label(BODY, self.cpu.as_bytes(), line(self.w - 288, 0), LEFT, FOG);
         p.label(BODY, self.memory.as_bytes(), line(self.w - 208, 0), LEFT, FOG);
         p.label(BODY, self.clock.as_bytes(), line(self.w - 116, 100), RIGHT, SIGNAL);

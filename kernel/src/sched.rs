@@ -578,7 +578,12 @@ pub fn self_test() -> Result<(), &'static str> {
     // Two loops that never yield, and one below them that must not starve.
     let spinners = [spawn(NORMAL, spin, 0), spawn(NORMAL, spin, 1), spawn(LOW, spin, 2)];
     let mut late = 0;
-    for _ in 0..60 {
+    // Threads are promoted after a number of ticks, and an emulator on a busy
+    // computer loses some. So go on until there have been enough.
+    let (begin, enough) = (time::micros(), time::ticks() + 150);
+    let mut rounds = 0;
+    while rounds < 60 || time::ticks() < enough && time::micros() - begin < 10_000_000 {
+        rounds += 1;
         let due = time::micros() + 10_000;
         sleep_ms(10);
         late = late.max(time::micros().saturating_sub(due));

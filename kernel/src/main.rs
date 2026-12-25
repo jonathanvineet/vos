@@ -12,6 +12,7 @@ extern crate alloc;
 mod ai;
 mod art;
 mod block;
+mod bridge;
 mod canvas;
 mod desktop;
 mod elf;
@@ -279,6 +280,7 @@ extern "C" fn start() -> ! {
     let begin = time::micros();
     art::ground(&c);
     log!("display: ground baked in {} us", time::micros() - begin);
+    bridge::init();
     ai::init();
     desktop::run(fb, &c, &view, &fonts)
 }
@@ -361,9 +363,31 @@ fn check_user_mode() -> bool {
             }
             sched::sleep_ms(20); // let the last ones get off their stacks
             sched::tidy();
-            let _ = files::with(|fs| fs.commit());
+            // Blocks freed before a commit stay listed until the one after it. How
+            // many that is depends on when the saver last ran, so make two
+            // commits that free nothing but their own.
+            for _ in 0..2 {
+                let _ = files::with(|fs| {
+                    fs.create(vos_fs::ROOT, "settle", false, 0)?;
+                    fs.remove(vos_fs::ROOT, "settle", 0)?;
+                    fs.commit()
+                });
+            }
             process::live() == 0 && object::channels() == 0 && window::count() == 0
         };
+        // The line of threads waiting for the files keeps its size once it has
+        // grown. Make it longer than the suite does, or it would grow in either
+        // run depending on timing.
+        extern "C" fn wait_in_line(_: usize) {
+            let _ = files::with(|fs| Ok(fs.space()));
+        }
+        let mut line = alloc::vec::Vec::new();
+        let _ = files::with(|_| {
+            line.extend((0..12).map(|i| sched::spawn(sched::NORMAL, wait_in_line, i)));
+            sched::sleep_ms(50);
+            Ok(())
+        });
+        line.into_iter().for_each(sched::join);
         // Twice: whatever the second run uses beyond the first has leaked.
         let start = mem::free_or_pooled();
         let first = run("suite");

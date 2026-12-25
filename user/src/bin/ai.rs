@@ -11,13 +11,20 @@ use alloc::vec::Vec;
 use vos::files;
 use vos::{sys, Error, Handle, MAX_MESSAGE};
 use vos_abi::plan::{self, ask, tell, Message, MAX_LINE};
-use vos_rules::{Found, World};
+use vos_rules::bridge::{self, Heard, Reader};
+use vos_rules::{Answer, Found, World};
 
 vos::main!(main);
 
 const KERNEL: Handle = Handle(1);
 const SYSTEM: Handle = files::SYSTEM;
 const LOOK_US: u64 = 2_000_000;
+/// Only there if VOS was started with a model.
+const BRIDGE: Handle = Handle(5);
+/// It says that it is thinking more often than this.
+const SILENCE_US: u64 = 10_000_000;
+/// The kernel waits a little longer than this.
+const THINKING_US: u64 = 55_000_000;
 
 struct Machine;
 
@@ -37,6 +44,8 @@ impl World for Machine {
 
 fn main(_: usize, _: &[u8]) -> u32 {
     send(Message::new(tell::HELLO, 0).field("Rules"));
+    let mut model = Model::default();
+    model.look();
     let mut watch = Watch { when: sys::clock(), seen: Vec::new() };
     let mut buf = [0; MAX_MESSAGE];
     loop {
@@ -44,10 +53,13 @@ fn main(_: usize, _: &[u8]) -> u32 {
             Ok((n, _)) => {
                 let Some((ask::PLAN, request, mut fields)) = plan::open(&buf[..n]) else { continue };
                 if let Some(Some(words)) = fields.next() {
-                    answer(request, words);
+                    answer(request, words, &mut model);
                 }
             }
-            Err(Error::TimedOut) => watch.look(),
+            Err(Error::TimedOut) => {
+                watch.look();
+                model.look();
+            }
             Err(_) => return 0,
         }
     }
@@ -61,8 +73,18 @@ fn send(m: Message) {
     }
 }
 
-fn answer(request: u32, words: &str) {
-    let a = vos_rules::plan(words, &Machine);
+fn answer(request: u32, words: &str, model: &mut Model) {
+    let mut a = vos_rules::plan(words, &Machine);
+    let mut by = "Rules";
+    if a.unclear && !model.name.is_empty() {
+        match model.ask(request, words) {
+            Some(b) => {
+                a = b;
+                by = &model.name;
+            }
+            None => a.say.insert(0, "The model did not answer. Without it:".to_string()),
+        }
+    }
     for line in a.say {
         // Too long for one line: break it between words.
         let mut rest = line.as_str();
@@ -87,7 +109,82 @@ fn answer(request: u32, words: &str) {
         }
         send(m);
     }
-    send(Message::new(tell::END, request));
+    send(Message::new(tell::END, request).field(by));
+}
+
+/// The model at the other end of the bridge.
+#[derive(Default)]
+struct Model {
+    /// Empty until it has answered.
+    name: String,
+    reader: Reader,
+    /// There is no bridge.
+    none: bool,
+}
+
+impl Model {
+    fn write(&mut self, text: &str) {
+        for part in text.as_bytes().chunks(512) {
+            if sys::write(BRIDGE, part).is_err() {
+                self.none = true;
+                return;
+            }
+        }
+    }
+
+    fn read(&mut self) -> Vec<Heard> {
+        let mut buf = [0; 512];
+        let n = if self.none { 0 } else { sys::read(BRIDGE, 0, &mut buf).unwrap_or(0) };
+        self.reader.take(&buf[..n])
+    }
+
+    /// See whether there is a model by now. Never waits.
+    fn look(&mut self) {
+        if self.none || !self.name.is_empty() {
+            return;
+        }
+        for h in self.read() {
+            if let Heard::Name(n) = h {
+                self.name = n;
+                send(Message::new(tell::HELLO, 0).field(&self.name));
+                return;
+            }
+        }
+        self.write(bridge::HELLO);
+    }
+
+    /// None if it does not answer.
+    fn ask(&mut self, request: u32, words: &str) -> Option<Answer> {
+        self.write(&bridge::request(request, words, &Machine));
+        let begin = sys::clock();
+        let mut heard = begin;
+        let (mut steps, mut say) = (Vec::new(), String::new());
+        loop {
+            let now = sys::clock();
+            if now - heard > SILENCE_US || now - begin > THINKING_US {
+                return None;
+            }
+            let all = self.read();
+            if all.is_empty() {
+                sys::sleep_ms(2);
+            }
+            for h in all {
+                match h {
+                    Heard::Wait(r) if r == request => heard = now,
+                    Heard::Say(r, text) if r == request => say = text,
+                    Heard::Step(r, s) if r == request && steps.len() < 32 => steps.push(s),
+                    Heard::End(r) if r == request => {
+                        let mut a = vos_rules::suggested(&steps, &Machine);
+                        if !say.is_empty() {
+                            a.say.splice(0..0, say.lines().map(|l| l.to_string()));
+                        }
+                        return Some(a);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
 }
 
 /// Looks after how the processor is shared: a program that keeps it busy for a

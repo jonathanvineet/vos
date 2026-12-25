@@ -36,6 +36,8 @@ def main():
     ap.add_argument("--log-writes", metavar="FILE",
                     help="record every write and flush the disk receives")
     ap.add_argument("--cpu", help="QEMU CPU model, for example max")
+    ap.add_argument("--bridge", action="store_true",
+                    help="connect the second serial port to scripts/bridge.py, which must run this")
     ap.add_argument("--mem", default="256", help="guest RAM in MB")
     a = ap.parse_args()
 
@@ -58,6 +60,8 @@ def main():
         else:
             cmd += ["-drive", f"file={a.disk},if=none,id=d0,format=raw,cache=writeback"]
         cmd += ["-device", "virtio-blk-pci,drive=d0"]
+    if a.bridge:
+        cmd += ["-chardev", "socket,id=bridge,path=" + os.environ.get("VOS_BRIDGE", "build/bridge.sock"), "-device", "isa-serial,chardev=bridge,index=1"]
     if a.cpu:
         cmd += ["-cpu", a.cpu]
     if a.uefi:

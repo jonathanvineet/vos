@@ -11,6 +11,7 @@ import pathlib
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 KEYS = {" ": "spc", ".": "dot", "/": "slash", "-": "minus", ",": "comma", ">": "shift-dot"}
@@ -22,7 +23,7 @@ class Failure(Exception):
 
 class VM:
     def __init__(self, name):
-        self.log, self.disk = ROOT / f"build/defect-{name}.log", ROOT / "build/defect-disk.img"
+        self.log, self.disk = ROOT / f"build/defect-{name}.log", ROOT / f"build/defect-{name}.img"
         self.shot = ROOT / f"build/defect-{name}.png"
         self.log.write_text("")
         with open(self.disk, "wb") as f:
@@ -307,8 +308,9 @@ SETS = {"rogue": [tall], "small": [title, typing]}
 def main():
     names = sys.argv[1:]
     tests = SETS[names.pop(0)] if names and names[0] in SETS else NORMAL
-    failed = 0
-    for t in (t for t in tests if not names or t.__name__ in names):
+
+    def run(t):
+        failed = 0
         v = VM(t.__name__)
         begin = time.time()
         try:
@@ -320,15 +322,19 @@ def main():
             print(f"ok    defect {t.__name__}  PASS ({time.time() - begin:.1f}s)", flush=True)
         except (Failure, BrokenPipeError) as e:
             failed = 1
-            print(f"FAIL  defect {t.__name__}: {e}")
-            print("\n".join("      " + l[:160] for l in v.text().splitlines()[-14:]), flush=True)
+            tail = "\n".join("      " + l[:160] for l in v.text().splitlines()[-14:])
+            print(f"FAIL  defect {t.__name__}: {e}\n{tail}", flush=True)
             if v.p.poll() is None:
                 v.picture()
         finally:
             v.p.kill()
             v.p.wait()
             v.disk.unlink(missing_ok=True)
-    return failed
+        return failed
+
+    # They have nothing in common but the image. Each takes about 110 MB.
+    with ThreadPoolExecutor(3) as pool:
+        return max(pool.map(run, [t for t in tests if not names or t.__name__ in names]), default=0)
 
 
 if __name__ == "__main__":

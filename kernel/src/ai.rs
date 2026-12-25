@@ -13,7 +13,7 @@ use crate::object::{self, Endpoint, Handle, Message, Object};
 use crate::process::{self, Process};
 use crate::sched::{self, Tid};
 use crate::sync::Lock;
-use crate::{desktop, files, log, mem, time, window};
+use crate::{bridge, desktop, files, log, mem, time, window};
 use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -35,7 +35,7 @@ const OWN_OLD_LOG: &str = "system/ai.old";
 const MAX_LOG: u64 = 256 * 1024;
 /// Lines one step may show as its result.
 const MAX_RESULT: usize = 40;
-/// Changes of priority the service may make in a minute.
+/// Changes the service may make by itself in a minute.
 const MAX_PRIORITY: u32 = 30;
 
 // --- what the desktop sees --------------------------------------------------
@@ -92,6 +92,8 @@ pub struct Plan {
     pub rows: Vec<Row>,
     /// The step being done or asked about.
     pub at: usize,
+    /// Name of what made it, once it is complete.
+    pub by: String,
     /// The service's words.
     pub said: Vec<String>,
     /// Ours, when something went wrong.
@@ -180,6 +182,9 @@ fn serve(account: &Arc<AtomicUsize>) -> Result<(), Error> {
     let mut handles = alloc::vec![Handle::new(Object::Console), theirs];
     handles.extend(files::app_handles().map(|h| look(h.object)));
     handles.push(look(Object::System));
+    if bridge::present() {
+        handles.push(Handle::new(Object::Bridge));
+    }
     // The rogue does its worst, to test everything below.
     let program = if cfg!(feature = "rogue-ai") { "rogue" } else { "ai" };
     let p = process::spawn(program, b"", handles, None)?;
@@ -713,6 +718,7 @@ impl Runner {
                     phase: Phase::Planning,
                     rows: Vec::new(),
                     at: 0,
+                    by: String::new(),
                     said: Vec::new(),
                     trouble: None,
                 };
@@ -807,6 +813,13 @@ impl Runner {
                 self.publish();
                 self.send();
             }
+            // A model was found. Only then may it go by another name.
+            (tell::HELLO, [backend]) if bridge::present() && self.allowed() && clean(backend, 24) != self.view.backend => {
+                self.changes += 1;
+                self.view.backend = clean(backend, 24);
+                let _ = write_log(OWN_LOG, OWN_OLD_LOG, &format!("the AI service now uses {}", self.view.backend));
+                self.publish();
+            }
             (tell::PRIORITY, [id, level]) => self.priority(id, level),
             (tell::STEP | tell::SAY | tell::END, _) => {
                 if self.plan(request).is_none_or(|p| p.phase != Phase::Planning) {
@@ -846,12 +859,14 @@ impl Runner {
             _ => {
                 let count = p.rows.len();
                 let looks = self.acts.iter().all(|a| a.looks());
+                p.by = if fields == ["Rules"] { "Rules".to_string() } else { self.view.backend.clone() };
+                let by = p.by.clone();
                 p.phase = match (count, looks) {
                     (0, _) => Phase::Finished,
                     (_, true) => Phase::Running,
                     _ => Phase::Review,
                 };
-                let _ = self.note(&format!("planned by {}: {count} steps", self.view.backend));
+                let _ = self.note(&format!("planned by {by}: {count} steps"));
                 self.publish();
             }
         }
@@ -913,15 +928,20 @@ impl Runner {
         self.finish();
     }
 
-    /// The one thing the service may do by itself: give a program a smaller or
-    /// its normal share of the processor. Never more, so it cannot hurt anyone
-    /// else, and a waiting program still gets its turn in the end.
-    fn priority(&mut self, id: &str, level: &str) {
+    /// Whether the service has not done too much by itself in this minute.
+    fn allowed(&mut self) -> bool {
         let now = time::micros();
         if now - self.minute > 60_000_000 {
             (self.minute, self.changes) = (now, 0);
         }
-        let (Ok(id), true) = (id.parse(), self.changes < MAX_PRIORITY) else { return };
+        self.changes < MAX_PRIORITY
+    }
+
+    /// The one thing the service may do by itself: give a program a smaller or
+    /// its normal share of the processor. Never more, so it cannot hurt anyone
+    /// else, and a waiting program still gets its turn in the end.
+    fn priority(&mut self, id: &str, level: &str) {
+        let (Ok(id), true) = (id.parse(), self.allowed()) else { return };
         let low = match level {
             "low" => true,
             "normal" => false,

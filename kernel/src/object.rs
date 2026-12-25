@@ -41,6 +41,9 @@ pub enum Object {
     Window(Arc<crate::window::Owner>),
     /// Permission to see what is running, and to stop it.
     System,
+    /// The way to a model outside this machine. Reading and writing it is all
+    /// there is: it cannot be passed on.
+    Bridge,
 }
 
 #[derive(Clone)]
@@ -57,6 +60,7 @@ impl Handle {
                 Object::Spawner => right::SPAWN,
                 Object::Process(_) => right::WAIT | right::KILL,
                 Object::System => right::READ | right::KILL,
+                Object::Bridge => return Handle { object, rights: right::READ | right::WRITE },
                 Object::Channel(_) | Object::File(_) | Object::Folder(_) | Object::Window(_) => {
                     right::READ | right::WRITE
                 }

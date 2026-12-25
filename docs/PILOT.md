@@ -3,8 +3,8 @@
 VOS is an operating system you talk to. You say what you want done, it shows
 what it is going to do, and it asks before anything that cannot be undone.
 
-This is a pilot: it runs in an emulator, not on a real computer, and the
-planning is done by fixed rules, not by a language model.
+This is a pilot: it runs in an emulator, not on a real computer. Plans are made
+by fixed rules, and if you like by a small language model on your own computer.
 
 ## Start
 
@@ -39,6 +39,29 @@ the exact names. The safe answer is always the one already selected.
 When it does not understand, it says so and does nothing. Everything it was asked
 and everything it did is in the log: ask `show the log`.
 
+## With a language model
+
+The fixed rules only understand sentences like those above. A model understands
+more. It runs on your own computer and uses about 1.3 GB of memory while VOS runs.
+
+```sh
+brew install llama.cpp
+./scripts/get-model.sh       # once: 1.3 GB, Qwen3.5 2B, Apache 2.0 licence
+./scripts/run-qemu.sh model
+```
+
+The bar at the top then names the model, with a white square before it: what you
+type, and the names of your files and programs, go to the program on your
+computer that runs it. What is in your files does not, and nothing goes on the
+network.
+
+- `remind me to call Anna on Friday`
+- `write a short poem about bats and save it`
+- `why is the sky blue`
+
+It is a small model: it makes mistakes and sometimes states things that are not
+true. It can only suggest. You see every change first, as always.
+
 ## Find your way
 
 | Keys | What they do |
@@ -68,7 +91,8 @@ Apps can change files in `/home` and only look at the rest.
 ## What it cannot do yet
 
 - Run on a real computer. It has only been tested in QEMU.
-- Use a language model. Requests outside the fixed rules are refused.
+- Read what is in your files to answer a question, or remember what you asked
+  before. Each request stands on its own.
 - Network, sound, USB, printing, more than one processor core.
 - Copy and paste, or selecting text.
 - Letters outside plain English ones.

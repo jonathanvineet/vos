@@ -4,6 +4,8 @@
 #
 #   ./scripts/run-qemu.sh          BIOS
 #   ./scripts/run-qemu.sh uefi     UEFI (needs edk2 firmware from the qemu formula)
+#   ./scripts/run-qemu.sh model    BIOS, with a language model that runs on this
+#                                  computer (fetch it first: scripts/get-model.sh)
 #   ./scripts/run-qemu.sh bios -serial stdio     with more options for QEMU
 #
 set -euo pipefail
@@ -30,6 +32,13 @@ if [ "${1:-bios}" = "uefi" ]; then
         -drive "if=pflash,format=raw,unit=0,readonly=on,file=$FW_DIR/edk2-x86_64-code.fd"
         -drive "if=pflash,format=raw,unit=1,file=build/uefi-vars.fd"
     )
+fi
+
+if [ "${1:-}" = "model" ]; then
+    # The second serial port leads to scripts/bridge.py, which starts VOS and the
+    # model and ends both.
+    ARGS+=(-chardev socket,id=bridge,path=build/bridge.sock -device isa-serial,chardev=bridge,index=1)
+    exec ./scripts/bridge.py -- qemu-system-x86_64 "${ARGS[@]}" "${@:2}"
 fi
 
 exec qemu-system-x86_64 "${ARGS[@]}" "${@:2}" # anything more goes to QEMU

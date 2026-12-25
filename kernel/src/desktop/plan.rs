@@ -431,10 +431,7 @@ impl Desk {
         let r = self.panel_rect();
         let Some(plan) = self.plan().filter(|_| !r.and(&p.clip).is_empty()) else { return };
         self.panel(p, r);
-        let by = match self.ai.as_deref() {
-            Some(v) if !v.backend.is_empty() => format!("Plan by {}", v.backend),
-            _ => String::new(),
-        };
+        let by = if plan.by.is_empty() { String::new() } else { format!("Plan by {}", plan.by) };
         let words = rect(r.x + 16, r.y, r.w - 48 - width(LABEL, by.len()), HEADER);
         p.label(INPUT, plan.words.as_bytes(), words, LEFT, SIGNAL);
         p.label(LABEL, by.as_bytes(), rect(r.x + 16, r.y, r.w - 32, HEADER), RIGHT, FOG);

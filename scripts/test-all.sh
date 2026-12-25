@@ -10,6 +10,19 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 mkdir -p build
 failed=0
 
+# Run commands at the same time, and show what each said once it is done.
+side_by_side() {
+    local pids=() i=0 c
+    for c in "$@"; do
+        $c >"build/side-$i.txt" 2>&1 & # a command and its arguments
+        pids+=($!); i=$((i + 1))
+    done
+    for i in "${!pids[@]}"; do
+        wait "${pids[$i]}" || failed=1
+        cat "build/side-$i.txt"
+    done
+}
+
 build() {
     if ! VOS_FEATURES="${1:-}" ./scripts/build-iso.sh >build/build.log 2>&1; then
         grep -A12 -E '^error' build/build.log || tail -20 build/build.log
@@ -55,9 +68,10 @@ fault stop-panic   --expect 'boot: sequence complete' --expect 'KERNEL PANIC' --
 
 if build user-suite; then
     rm -f build/test-disk.img
-    check user --disk build/test-disk.img --timeout 400 --expect 'suite: passed' --expect 'isolation test passed'
+    user() { failed=0; check user --disk build/test-disk.img --timeout 400 --expect 'suite: passed' --expect 'isolation test passed'; return "$failed"; }
     # Again on a CPU with SMEP, SMAP and UMIP.
-    check user-max --cpu max --timeout 400 --expect 'suite: passed' --expect 'isolation test passed'
+    user_max() { failed=0; check user-max --cpu max --timeout 400 --expect 'suite: passed' --expect 'isolation test passed'; return "$failed"; }
+    side_by_side user user_max
 else
     echo "FAIL  user (build)"; failed=1
 fi
@@ -94,8 +108,7 @@ else
 fi
 
 if build rogue-ai; then
-    ./scripts/ai-test.sh rogue || failed=1
-    ./scripts/defects-test.py rogue || failed=1
+    side_by_side './scripts/ai-test.sh rogue' './scripts/defects-test.py rogue'
 else
     echo "FAIL  ai rogue (build)"; failed=1
 fi
@@ -116,9 +129,8 @@ if build ""; then
     rm -f build/test-disk.img
     check bios --disk build/test-disk.img "${EARLY[@]}" \
         --expect 'blank disk, formatting' "${LATE[@]}" --shot build/boot.png
-    ./scripts/apps-test.sh || failed=1
-    ./scripts/ai-test.sh || failed=1
-    ./scripts/defects-test.py || failed=1
+    # Side by side: each has its own disk, and few enough run at once to fit.
+    side_by_side ./scripts/apps-test.sh ./scripts/ai-test.sh ./scripts/bridge-test.sh ./scripts/defects-test.py
     rm -f build/test-disk.img
     check uefi --uefi "${EARLY[@]}" --expect 'IN MEMORY ONLY' "${LATE[@]}" --shot build/boot-uefi.png
 else

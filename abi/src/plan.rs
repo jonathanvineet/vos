@@ -17,13 +17,15 @@ pub mod ask {
 
 /// From the service.
 pub mod tell {
-    /// Fields: name of the backend. Sent once, when it is ready.
+    /// Fields: name of the backend. Sent when it is ready, and again if another
+    /// one takes over.
     pub const HELLO: u8 = 10;
     /// Fields: one byte of `step`, why, and what the step needs.
     pub const STEP: u8 = 11;
     /// Fields: one line of text for the user.
     pub const SAY: u8 = 12;
-    /// The plan is complete.
+    /// The plan is complete. Fields: "Rules" if it was made by those
+    /// although there is a model.
     pub const END: u8 = 13;
     /// Fields: a process number in decimal, "low" or "normal". Not part of a
     /// request.
