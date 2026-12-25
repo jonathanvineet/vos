@@ -8,6 +8,7 @@
 
 use super::*;
 use crate::canvas::blend;
+use crate::theme::{Pixel, GLOW, SIGNAL};
 
 const MOST: usize = 56;
 /// Pixels each way that the largest can touch.
@@ -30,9 +31,10 @@ struct Mote {
     /// In 1/16 of a pixel.
     radius: i32,
     bright: i32,
+    colour: Pixel,
     /// Where it is drawn, and what was there.
     at: Rect,
-    under: [u8; SIDE * SIDE],
+    under: [Pixel; SIDE * SIDE],
 }
 
 const NONE: Mote = Mote {
@@ -44,6 +46,7 @@ const NONE: Mote = Mote {
     life: 0,
     radius: 0,
     bright: 0,
+    colour: 0,
     at: rect(0, 0, 0, 0),
     under: [0; SIDE * SIDE],
 };
@@ -91,7 +94,7 @@ impl Mote {
         for v in 0..r.h {
             let row = &mut canvas::bg()[((r.y + v) * w + r.x) as usize..][..r.w as usize];
             for (p, &was) in row.iter_mut().zip(&self.under[(v * r.w) as usize..]) {
-                *p = crate::theme::grey(was as u32);
+                *p = was;
             }
         }
     }
@@ -108,11 +111,11 @@ impl Mote {
             let dy = ((r.y + v) * 256 + 128 - self.y) >> 4;
             let mut dx = (r.x * 256 + 128 - self.x) >> 4;
             for (p, under) in row.iter_mut().zip(&mut self.under[(v * r.w) as usize..]) {
-                *under = *p as u8;
+                *under = *p;
                 let near = full - dx * dx - dy * dy;
                 if near > 0 {
                     let a = near * 256 / full;
-                    blend(p, 255, (a * a / 256 * bright / 256) as u32);
+                    blend(p, self.colour, (a * a / 256 * bright / 256) as u32);
                 }
                 dx += 16;
             }
@@ -143,6 +146,7 @@ impl Desk {
         if self.show_history {
             all.push(self.history_rect().shaded());
         }
+        all.push(self.themes_rect().shaded());
         if self.switcher.is_some() {
             all.push(self.switcher_rect().shaded());
         }
@@ -196,6 +200,8 @@ impl Desk {
                     age: 0,
                     life: 260 + m.random(420),
                     radius: 18 + near * 28 / 256,
+                    // One in three has the theme's colour.
+                    colour: if i % 3 == 0 { GLOW } else { SIGNAL },
                     bright: 70 + near * 150 / 256,
                     ..NONE
                 };

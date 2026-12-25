@@ -100,7 +100,7 @@ is checked against the capabilities the user granted.
 
 ## Look
 
-One system: black glass, neutral greys, thin lines of light, no hue, as in `VISION.md`. Type,
+One system: black glass, thin lines of light, and a theme's one accent, as in `VISION.md`. Type,
 icons and the emblem are drawn ahead of time by `tools/gen_art.py`. Everything that
 moves does so at 60 frames a second under emulation: it is drawn once and then only
 copied.

@@ -417,14 +417,14 @@ impl App {
             // Headings stand out and comments step back.
             let start = line.iter().find(|c| **c != ' ').copied();
             let colour = match start {
-                Some('#') => SIGNAL,
+                Some('#') => ACCENT,
                 Some('/') if line.windows(2).any(|p| p == ['/', '/']) => FOG,
                 _ => ICE,
             };
             s.text(MONO, &shown, GUTTER + 6, y, colour);
             if here {
                 let x = GUTTER + 6 + (self.col - self.left) as i32 * CELL;
-                s.fill([x - 1, y + 1, 2, ROW - 2], SIGNAL);
+                s.fill([x - 1, y + 1, 2, ROW - 2], ACCENT);
             }
         }
         scrollbar(&mut s, [0, 0, w, h - STATUS], self.first, rows, self.lines.len());

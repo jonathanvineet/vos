@@ -31,7 +31,7 @@ pub fn ground(c: &Canvas) {
     // Distances are squared with 16 fraction bits.
     let (rx, ry) = ((w * 46 / 100).max(1), (h * 56 / 100).max(1));
     let (light_x, light_y) = ((1i64 << 32) / (rx * rx), (1i64 << 32) / (ry * ry));
-    let ly = h * LIGHT_Y / 80;
+    let (ly, ey) = (h * LIGHT_Y / 80, h * EMBLEM_Y as i64 / 80);
 
     let buf = bg();
     let mut seed = 0x1337_c0de_u32;
@@ -45,11 +45,18 @@ pub fn ground(c: &Canvas) {
                 Some(l) => l[0] + (((l[1] - l[0]) * (d & 0xffff) as i64) >> 16),
                 None => 0,
             };
+            // Close behind the emblem the light has the theme's colour.
+            let near = ((dx * dx * light_x + (y - ey) * (y - ey) * light_y) >> 16) * 4 * STEPS as i64;
+            let near = light.get((near >> 16) as usize..).map_or(0, |l| match l {
+                [a, b, ..] => a + ((b - a) * (near & 0xffff) >> 16),
+                _ => 0,
+            });
+            let (lit, accent) = (lit + near * 5 / 4, near * 190 / (LIGHT as i64 * 256));
             // A random fraction of a level, so that it does not show as rings.
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let point = (dx % GRID == 0 && (y - h * EMBLEM_Y as i64 / 80) % GRID == 0) as i64;
             let lit = lit + point * (3 * 256 + lit * 3 / 4);
-            *out = theme::grey(((FLOOR * 256 + lit + (seed >> 24) as i64) >> 8) as u32);
+            *out = theme::pixel(((FLOOR * 256 + lit + (seed >> 24) as i64) >> 8) as u32, accent as u32);
         }
     }
 
@@ -61,7 +68,8 @@ pub fn ground(c: &Canvas) {
             let from = |d: i64| if d < 0 { -d - 1 } else { d };
             let add = ring[(from(y - cy) * n + from(x - cx)) as usize] as u32;
             let p = &mut buf[(y * w + x) as usize];
-            *p = theme::grey(((*p & 0xff) + add).min(255));
+            let heat = (*p >> 16) + add * 4;
+            *p = theme::pixel(((*p & 0xff) + add).min(255), heat.min(255));
         }
     }
 
@@ -70,7 +78,7 @@ pub fn ground(c: &Canvas) {
     for (i, (&g, &a)) in e.grey.iter().zip(e.alpha).enumerate() {
         let (x, y) = (left + (i % e.w) as i64, top + (i / e.w) as i64);
         if a != 0 && (0..w).contains(&x) && (0..h).contains(&y) {
-            blend(&mut buf[(y * w + x) as usize], g as u32, a as u32 + (a >> 7) as u32);
+            blend(&mut buf[(y * w + x) as usize], theme::pixel(g as u32, e.heat(g)), a as u32 + (a >> 7) as u32);
         }
     }
 }

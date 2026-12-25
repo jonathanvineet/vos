@@ -25,9 +25,18 @@ class VM:
     def __init__(self, name):
         self.log, self.disk = ROOT / f"build/defect-{name}.log", ROOT / f"build/defect-{name}.img"
         self.shot = ROOT / f"build/defect-{name}.png"
-        self.log.write_text("")
         with open(self.disk, "wb") as f:
             f.truncate(64 << 20)
+        self.start()
+
+    def restart(self):
+        """Pull the plug, and start again with the same disk."""
+        self.p.kill()
+        self.p.wait()
+        self.start()
+
+    def start(self):
+        self.log.write_text("")
         self.p = subprocess.Popen(
             ["qemu-system-x86_64", "-m", "256", "-accel", "tcg,tb-size=64", "-cdrom", str(ROOT / "build/vos.iso"),
              "-vga", "std", "-display", "none", "-no-reboot", "-monitor", "stdio", "-serial", f"file:{self.log}",
@@ -291,6 +300,29 @@ def tall(v):
     v.want("#3 step 1 done")
 
 
+def themes(v):
+    """Enter belongs to the list of themes while it shows, not to the plan below."""
+    v.ask("make a note called shop saying milk")
+    time.sleep(1)
+    v.key("alt-t")
+    v.key("down", "down", "up")
+    v.want("desktop: theme Detective", 2)
+    v.key("ret", wait=1)
+    v.want("theme: Detective, saved")
+    v.want("#1 planned")
+    v.never("#1 started", "#1 discarded")
+    # With the mouse: a row, then somewhere else.
+    v.click(1257, 14)
+    v.click(1100, 230)
+    v.want("desktop: theme Joker")
+    v.click(1000, 500)
+    v.want("theme: Joker, saved")
+    time.sleep(6)  # it is on the disk after a while
+    v.restart()
+    v.want("theme: Joker")
+    v.want("desktop: ready")
+
+
 def title(v):
     """A long title fits on a small screen."""
     v.open("terminal", "Terminal")
@@ -301,7 +333,7 @@ def title(v):
     v.open("about", "About")
 
 
-NORMAL = [history, typing, holding, wrong_file, minimised, twice, second, long_line, caps, frames, launching, again, folder]
+NORMAL = [history, typing, holding, wrong_file, minimised, twice, second, long_line, caps, frames, launching, again, folder, themes]
 SETS = {"rogue": [tall], "small": [title, typing]}
 
 

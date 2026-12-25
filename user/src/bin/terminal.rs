@@ -200,7 +200,7 @@ impl Term {
             // The prompt stands out from what is typed.
             let lead = if row == 0 { self.prompt().chars().count().min(part.len()) } else { 0 };
             let (a, b): (String, String) = (part.chars().take(lead).collect(), part.chars().skip(lead).collect());
-            s.text(MONO, &a, PAD, y, SIGNAL);
+            s.text(MONO, &a, PAD, y, ACCENT);
             s.text(MONO, &b, PAD + lead as i32 * CELL, y, ICE);
             if let Some(c) = caret.filter(|c| c / n == row) {
                 let r = [PAD + (c % n) as i32 * CELL, y + 2, CELL, 14];

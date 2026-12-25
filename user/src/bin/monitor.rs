@@ -123,7 +123,7 @@ impl App {
         for (i, &v) in points.iter().rev().enumerate() {
             let h = (v.min(100) as i32 * tall / 100).max(1);
             let bx = x + w - 14 - i as i32 * 2;
-            s.fill([bx, 12 + TILE - 12 - h, 1, h], if i == 0 { SIGNAL } else { FOG });
+            s.fill([bx, 12 + TILE - 12 - h, 1, h], if i == 0 { SIGNAL } else { ACCENT });
         }
     }
 

@@ -26,7 +26,7 @@ pub fn button(s: &mut Scene, r: Rect, text: &str, look: Look) {
     // The one that Enter means is light.
     let (body, style, colour) = match look {
         Look::Plain => (IRON, BODY, ICE),
-        Look::Focused => (ICE, STRONG, VOID),
+        Look::Focused => (ACCENT, STRONG, VOID),
         Look::Disabled => (SLATE, BODY, FOG),
     };
     s.round(r, 7, body);
@@ -94,7 +94,7 @@ impl Field {
         let shown: String = self.chars[from..fits].iter().collect();
         s.label(BODY, &shown, [r[0] + 10, r[1], room, r[3]], LEFT, ICE);
         let x = r[0] + 10 + wide(from, self.at);
-        s.fill([x, r[1] + 7, 2, r[3] - 14], SIGNAL);
+        s.fill([x, r[1] + 7, 2, r[3] - 14], ACCENT);
     }
 }
 

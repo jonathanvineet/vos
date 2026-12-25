@@ -15,7 +15,7 @@ use crate::sprite::{self, Icon};
 use crate::window::{self, Scene, Window};
 use crate::sync::Lock;
 use crate::splash::{ease, next_frame, FRAME_US};
-use crate::{bridge, files, log, sched, time};
+use crate::{bridge, files, log, sched, theme, time};
 use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::String;
@@ -27,6 +27,7 @@ use vos_abi::{Error, STATUS_FAULT, STATUS_KILLED};
 mod motes;
 mod motion;
 mod plan;
+mod themes;
 
 use motes::Motes;
 use motion::{Motion, Picture};
@@ -242,6 +243,8 @@ struct Desk {
     notes: Vec<Note>,
     history: VecDeque<(u64, String, String)>,
     show_history: bool,
+    /// Which row of the list of themes is selected, while it shows.
+    themes: Option<usize>,
     unread: usize,
     intent: String,
     ai: Option<Arc<crate::ai::View>>,
@@ -328,13 +331,20 @@ pub fn run(fb: &Framebuffer, c: &Canvas, view: &View) -> ! {
         light = time::micros() - light;
 
         let size = (w, h);
+        let recolour = theme::step();
         for r in d.damage.take() {
             let r = r.and(&rect(0, 0, w, h));
             if r.is_empty() {
                 continue;
             }
             d.paint(&Painter::new(w, r));
-            paint::present(fb, view, size, r, &d.pointer);
+            if !recolour {
+                paint::present(fb, view, size, r, &d.pointer);
+            }
+        }
+        if recolour {
+            // The same picture in other colours.
+            paint::present(fb, view, size, rect(0, 0, w, h), &d.pointer);
         }
         if !motes.is_empty() {
             let from = time::micros();
@@ -404,6 +414,7 @@ impl Desk {
             notes: Vec::new(),
             history: VecDeque::new(),
             show_history: false,
+            themes: None,
             unread: 0,
             intent: String::new(),
             ai: None,
@@ -915,6 +926,9 @@ impl Desk {
                 return;
             }
         }
+        if self.themes.is_some() && self.key_themes(key) {
+            return;
+        }
         // What works everywhere.
         let top = self.top();
         match key {
@@ -924,6 +938,7 @@ impl Desk {
                 return if self.launcher.is_some() { self.close_launcher() } else { self.open_launcher() }
             }
             Key::Tab if mods.alt => return self.switch(mods.shift),
+            Key::Char('t' | 'T') if mods.alt => return self.toggle_themes(),
             Key::F(6) => return self.cycle(),
             Key::F(4) if mods.alt => {
                 if let Some(i) = top {
@@ -1253,6 +1268,7 @@ impl Desk {
             || self.launcher.is_some() && self.launcher_rect().has(x, y)
             || self.panel_rect().has(x, y)
             || self.show_history && self.history_rect().has(x, y)
+            || self.themes_rect().has(x, y)
             || (0..self.notes.len()).any(|i| self.note_rect(i).has(x, y));
         if over {
             return None;
@@ -1274,6 +1290,7 @@ impl Desk {
         }
         let covered = self.switcher.is_some()
             || self.show_history && self.history_rect().has(x, y)
+            || self.themes_rect().has(x, y)
             || (0..self.notes.len()).any(|i| self.note_rect(i).has(x, y));
         if covered {
             return None;
@@ -1328,6 +1345,9 @@ impl Desk {
         if let Some(i) = (0..self.notes.len()).find(|&i| self.note_rect(i).has(x, y)) {
             self.notes.remove(i);
             return self.damage_notes();
+        }
+        if self.press_themes(x, y) {
+            return;
         }
         if self.show_history && self.history_rect().has(x, y) {
             return;
@@ -1466,7 +1486,7 @@ impl Desk {
         let clock = format!("{:02}:{:02}", now / 60 % 24, now % 60);
         if clock != self.clock {
             self.clock = clock;
-            self.damage.add(rect(self.w - 100, 0, 100, BAR));
+            self.damage.add(rect(self.w - 140, 0, 140, BAR));
         }
     }
 
@@ -1513,6 +1533,7 @@ impl Desk {
         if self.show_history {
             self.paint_history(p);
         }
+        self.paint_themes(p);
         for (i, n) in self.notes.iter().enumerate() {
             self.paint_note(p, n, self.note_rect(i));
         }
@@ -1578,16 +1599,16 @@ impl Desk {
             let cell = w.control(i as i32);
             let (cx, cy) = (cell.x - w.rect.x + r.x + 10, cell.y - w.rect.y + r.y + TITLE / 2);
             let c = match (on, focused) {
-                (Some(o), _) if o == i as i32 => SIGNAL,
+                (Some(o), _) if o == i as i32 => ACCENT,
                 (Some(_), _) => FOG,
-                (None, true) => [ICE, FOG, FOG][i],
+                (None, true) => [ACCENT, FOG, FOG][i],
                 (None, false) => STEEL,
             };
             let disc = rect(cx - 6, cy - 6, 12, 12);
             if on.is_none() {
                 p.ring(disc, 6, 1, c, 256);
                 if i == 0 && focused {
-                    p.round(rect(cx - 2, cy - 2, 4, 4), 2, SIGNAL);
+                    p.round(rect(cx - 2, cy - 2, 4, 4), 2, ACCENT);
                 }
             } else {
                 p.round(disc, 6, c);
@@ -1648,14 +1669,22 @@ impl Desk {
             None => "VOS",
         };
         p.label(STRONG, app.as_bytes(), line(54, 400), LEFT, SIGNAL);
-        p.label(BODY, self.clock.as_bytes(), line(self.w - 80, 64), RIGHT, SIGNAL);
+        p.label(BODY, self.clock.as_bytes(), line(self.w - 112, 64), RIGHT, SIGNAL);
+        // The way to the themes: half light, half accent.
+        let s = self.themes_button();
+        let disc = rect(s.x + 8, s.y + 7, 14, 14);
+        p.round(disc, 7, ICE);
+        p.within(&rect(disc.x + 7, disc.y, 7, 14)).round(disc, 7, ACCENT);
+        if self.themes.is_some() {
+            p.halo(disc, 7, 4, 200);
+        }
         let ai = self.ai_status();
-        let right = self.w - 80;
+        let right = self.w - 112;
         p.label(BODY, ai.as_bytes(), line(right - 260, 260), RIGHT, FOG);
         if bridge::present() {
             // What is asked may leave this machine.
             let x = right - width(BODY, ai.as_bytes()).min(260) - 16;
-            p.fill(rect(x, 10, 8, 8), SIGNAL);
+            p.fill(rect(x, 10, 8, 8), ACCENT);
         }
     }
 
@@ -1704,11 +1733,11 @@ impl Desk {
             }
             if tile == Tile::Notes && self.unread > 0 {
                 let badge = rect(r.right() - 17, r.y - 1, 18, 18);
-                p.round(badge, 9, SIGNAL);
+                p.round(badge, 9, ACCENT);
                 p.label(LABEL, format!("{}", self.unread.min(9)).as_bytes(), badge, CENTRE, VOID);
             }
             if ringed {
-                p.ring(r.inset(1), 21, 2, SIGNAL, 256);
+                p.ring(r.inset(1), 21, 2, ACCENT, 256);
             }
         }
     }
@@ -1729,7 +1758,7 @@ impl Desk {
             p.label(INPUT, l.search.as_bytes(), line, LEFT, ICE);
         }
         if self.caret {
-            p.fill(rect(line.x - 2 + width(INPUT, l.search.as_bytes()).min(line.w), s.y + 11, 2, 18), SIGNAL);
+            p.fill(rect(line.x - 2 + width(INPUT, l.search.as_bytes()).min(line.w), s.y + 11, 2, 18), ACCENT);
         }
         let found = self.found();
         if found.is_empty() {
@@ -1740,7 +1769,7 @@ impl Desk {
             let t = self.launcher_tile(i);
             if i == l.selected {
                 p.round(t.inset(3), 12, SLATE);
-                p.ring(t.inset(3), 12, 1, SIGNAL, 90);
+                p.ring(t.inset(3), 12, 1, ACCENT, 150);
                 p.glow(t.x + 62, t.y + 48, 56, 50);
             } else if self.hover == Some(Hover::App(i)) {
                 p.round(t.inset(3), 12, SLATE);
@@ -1806,7 +1835,7 @@ impl Desk {
     fn button(&self, p: &Painter, r: Rect, text: &str, focused: bool, hover: bool) {
         let (body, c) = match (focused, hover) {
             (true, true) => (SIGNAL, VOID),
-            (true, false) => (ICE, VOID),
+            (true, false) => (ACCENT, VOID),
             (false, true) => (STEEL, SIGNAL),
             (false, false) => (IRON, ICE),
         };

@@ -130,6 +130,7 @@ extern "C" fn play(_: usize) {
     let mut line = [theme::BLACK; MAX_W];
     let line = &mut line[..c.w];
     loop {
+        theme::step();
         let gone = time::micros() - since;
         // The points arrive first, and the metal comes up where they are.
         let a = ease(gone.saturating_sub(RISE_US / 4), RISE_US * 3 / 4);
@@ -145,8 +146,7 @@ extern "C" fn play(_: usize) {
             }
         }
         for y in 0..c.h {
-            line.fill(theme::BLACK);
-            canvas::mix_row(line, &canvas::bg()[rows(y)], a);
+            canvas::dim_row(line, &canvas::bg()[rows(y)], a);
             let mut i = first[y];
             while i != NONE {
                 let s = &sparks[i as usize];
@@ -155,7 +155,7 @@ extern "C" fn play(_: usize) {
                 let (at, part) = (x >> 4, (x & 15) as u32);
                 for (at, part) in [(at, 16 - part), (at + 1, part)] {
                     if let Some(p) = line.get_mut(at as usize) {
-                        canvas::blend(p, 255, lit * part / 16);
+                        canvas::blend(p, theme::GLOW, lit * part / 16);
                     }
                 }
                 i = next[i as usize];
@@ -163,8 +163,9 @@ extern "C" fn play(_: usize) {
             canvas::put(fb, view.ox, view.oy + y, line);
         }
         frames += 1;
-        slowest = slowest.max(next_frame(&mut due));
-        if gone >= RISE_US {
+        let took = next_frame(&mut due);
+        slowest = slowest.max(took);
+        if gone >= RISE_US && !theme::moving() {
             break;
         }
     }
@@ -183,8 +184,11 @@ extern "C" fn play(_: usize) {
             drawn = shown / 64;
             p.ground();
             p.glass(r, 2, SIGNAL, 40);
-            p.round(rect(r.x, r.y, (r.w * shown as i32 / 65536).max(4), r.h), 2, ICE);
+            p.round(rect(r.x, r.y, (r.w * shown as i32 / 65536).max(4), r.h), 2, ACCENT);
             put(r);
+        }
+        if theme::step() {
+            put(rect(0, 0, c.w as i32, c.h as i32));
         }
         next_frame(&mut due);
     }

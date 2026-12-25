@@ -1,7 +1,7 @@
 //! Windows. A program does not paint pixels: it lists what its window contains
-//! and the desktop draws it, in the system's own type and greys.
+//! and the desktop draws it, in the system's own type and colours.
 
-/// Greys, darkest first.
+/// From dark to light. The theme decides what they look like.
 pub const VOID: u8 = 0;
 pub const COAL: u8 = 1;
 pub const SLATE: u8 = 2;
@@ -10,7 +10,9 @@ pub const STEEL: u8 = 4;
 pub const FOG: u8 = 5;
 pub const ICE: u8 = 6;
 pub const SIGNAL: u8 = 7;
-pub const COLOURS: u8 = 8;
+/// The theme's own colour: what Enter means, what is on. Dark text goes on it.
+pub const ACCENT: u8 = 8;
+pub const COLOURS: u8 = 9;
 
 /// Text styles.
 pub const LABEL: u8 = 0;

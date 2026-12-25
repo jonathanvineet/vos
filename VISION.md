@@ -186,11 +186,12 @@ and motes of light that drift, and stream to the AI while it works. The frame ho
 cuts had a city skyline and a projector beam along the bottom; both competed
 with the emblem and were cut.
 
-The palette is **monochrome** — no hue at all. Greys are normally biased toward
-an accent so they read as chosen rather than defaulted, but the subject argues
-against it here: a Bat-signal is a carbon-arc lamp throwing white light, and a
-searchlight with a colour temperature would be a different object. Black, grey,
-white; contrast does the work that colour usually would.
+Colour comes from **themes**, each one dark ramp and one accent. The one to begin
+with is gunmetal and the yellow of the Bat-signal; the others are Detective, Batcave,
+Joker, Red Hood, and Noir, which has no hue at all. The accent is a signal: it marks
+what is on, what Enter means and what needs the user, and never fills a surface.
+Contrast still does the work, so that everything can be read without the colour.
+How light each part is, the same in every theme:
 
     VOID   #050505   fields, floating glass
     COAL   #0E0E0E   windows
@@ -200,6 +201,7 @@ white; contrast does the work that colour usually would.
     FOG    #989898   secondary text
     ICE    #E0E0E0   primary text
     SIGNAL #FFFFFF   highlight, the light itself
+    ACCENT           the theme's own colour
 
 The emblem is traced from reference artwork rather than drawn by hand; see
 `tools/gen_emblem.py`.

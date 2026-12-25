@@ -54,7 +54,7 @@ fn shrunk(r: Rect, part: i32) -> Rect {
 
 impl Desk {
     pub(super) fn moving(&self) -> bool {
-        self.motion.is_some() || self.drag.as_ref().is_some_and(|d| d.start.is_some())
+        theme::moving() || self.motion.is_some() || self.drag.as_ref().is_some_and(|d| d.start.is_some())
     }
 
     /// Where something is moving, apart from windows that are where they say.

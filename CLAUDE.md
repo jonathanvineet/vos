@@ -26,7 +26,7 @@ kernel/src/
   raster.rs    coverage masks for `marks`
   art.rs       the desktop's ground
   font.rs      looks up type drawn ahead of time (kernel/art/type.bin)
-  theme.rs     the palette — monochrome, no hue (see VISION.md)
+  theme.rs     the palette and the themes: what a pixel looks like on the display
   time.rs      TSC clock, calibrated once against the PIT, and the tick
   sched.rs     threads, priorities with aging, preemption, sleep, park
   process.rs   processes: start, end, wait, kill
@@ -41,6 +41,7 @@ kernel/src/
   desktop.rs   window management, dock, launcher, dialogs, pointer
   desktop/plan.rs    the intent bar and the plan panel
   desktop/motion.rs  windows and panels that move, at 60 frames a second
+  desktop/themes.rs  the list of themes
   desktop/motes.rs   points of light on the ground, and their budget
   ai.rs        checks, asks about, runs and logs what the AI service suggests
   paint.rs     clipped drawing, shadows, text, damage, the pointer overlay
@@ -151,7 +152,8 @@ exhaustion. The pilot plan and design decisions are in `docs/DESIGN.md`.
   motion logs its frames: look at them after a change.
 - **Nothing may move for its own sake for ever.** The desktop must be able to sleep:
   motes keep a budget and end when nobody is there.
-- **Every pixel is grey.** Blending reads one channel and writes all three.
+- **A pixel in memory is light and accent, not RGB** (`theme.rs`). Only `canvas::put`
+  makes colours of it. Make pixels with `theme::pixel`, and blend with `canvas`.
 - **Type is proportional.** Measure with `ui::measure`; only `MONO` has cells. What the
   user is asked to allow is shown in `MONO`, where every character looks different.
 - **Don't trust the PIT for elapsed time.** Its counter wraps every ~55 ms. It

@@ -200,7 +200,7 @@ def icon(name, size):
         over(255, 0.75 * down(lit.astype(np.float32)))
     small = down(g)
     over(255, np.clip(smooth(small, size * 0.055) * 0.55, 0, 1))
-    over(244, small)
+    over(235, small)  # `Sprite::heat` tells lines from light by this
     return np.clip(np.round(grey), 0, 255).astype(np.uint8), np.round(alpha * 255).astype(np.uint8)
 
 

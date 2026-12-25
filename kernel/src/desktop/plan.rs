@@ -403,7 +403,7 @@ impl Desk {
         self.pod(p, r);
         if focused {
             p.halo(r, POD, 9, 90);
-            p.ring(r, POD, 1, SIGNAL, 230);
+            p.ring(r, POD, 1, ACCENT, 230);
         }
         if self.working() {
             // A light that goes from side to side for as long as it works.
@@ -417,7 +417,7 @@ impl Desk {
         let plan = self.plan();
         let step = plan.and_then(|p| p.rows.get(p.at)).map_or("", |r| r.title.as_str());
         // The light at the left: the emblem when nothing is going on.
-        let (mut mark, mut grey) = (None, SIGNAL);
+        let (mut mark, mut grey) = (None, ACCENT);
         let mut resting = false;
         let mut hint = String::from("Tell VOS what you want done");
         match plan.map(|p| p.phase) {
@@ -451,7 +451,7 @@ impl Desk {
         if let Some(m) = mark {
             self.mark(p, m, r.x + 24, middle, grey);
         } else if resting {
-            p.emblem(r.x + 12, middle, if focused { SIGNAL } else { FOG });
+            p.emblem(r.x + 12, middle, if focused { ACCENT } else { FOG });
         }
         let line = rect(r.x + 46, r.y, r.w - 110, r.h);
         let mut end = 0;
@@ -466,7 +466,7 @@ impl Desk {
             end = width(INPUT, &text[from..]);
         }
         if focused && self.caret {
-            p.fill(rect(line.x - 2 + end, middle - 9, 2, 18), SIGNAL);
+            p.fill(rect(line.x - 2 + end, middle - 9, 2, 18), ACCENT);
         }
     }
 
@@ -524,7 +524,7 @@ impl Desk {
     fn paint_step(&self, p: &Painter, i: usize, s: &Row, r: Rect) {
         let (mark, c) = match s.state {
             State::Waiting => (Mark::Circle, ICE),
-            State::Running => (Mark::CircleHalf, SIGNAL),
+            State::Running => (Mark::CircleHalf, ACCENT),
             State::Asking => (Mark::Dot, SIGNAL),
             State::Done => (Mark::Tick, FOG),
             State::Skipped => (Mark::Dash, FOG),
@@ -540,7 +540,7 @@ impl Desk {
 
     fn paint_question(&self, p: &Painter, s: &Row, r: Rect) {
         p.round(r, 10, SLATE);
-        p.ring(r, 10, 1, SIGNAL, 150);
+        p.ring(r, 10, 1, ACCENT, 190);
         let mut y = r.y + 8;
         let mut line = |text: &str, style: u8, c: u8, h: i32| {
             p.label(style, text.as_bytes(), rect(r.x + 18, y, r.w - 36, h), LEFT, c);

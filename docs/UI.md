@@ -19,7 +19,10 @@ light, calm, exact, and out of the way.
 
 ## Palette
 
-| Name | Hex | Use |
+A pixel is not a colour but two amounts: how light it is, and how much of the theme's
+accent is in it. The theme turns that into a colour on the way to the display.
+
+| Name | Light | Use |
 |---|---|---|
 | `VOID` | 050505 | input fields, dividers, text on light |
 | `COAL` | 0E0E0E | window and panel body |
@@ -27,13 +30,23 @@ light, calm, exact, and out of the way.
 | `IRON` | 262626 | buttons, hover, selection in an unfocused window |
 | `STEEL` | 3A3A3A | selected row, pressed look; never text |
 | `FOG` | 989898 | secondary text |
-| `ICE` | E0E0E0 | primary text, the button that Enter means |
-| `SIGNAL` | FFFFFF | titles in panels, needs-you |
+| `ICE` | E0E0E0 | primary text |
+| `SIGNAL` | FFFFFF | titles in panels |
+| `ACCENT` | C8C8C8, all accent | the button that Enter means, what is on, needs-you, carets |
 
-No other greys in the UI. Text needs a contrast of 4.5: no `FOG` on `IRON` or
-`STEEL` (use `ICE` or `SIGNAL`), and no `STEEL` text. There is no colour to lean
-on, so **every state also has a shape or a word**. Every pixel is grey, and the
-drawing code relies on it.
+No others in the UI. Text needs a contrast of 4.5: no `FOG` on `IRON` or
+`STEEL` (use `ICE` or `SIGNAL`), and no `STEEL` text. Themes differ and
+Noir has no colour at all, so **every state also has a shape or a word**.
+
+**Themes** (`kernel/src/theme.rs`): Dark Knight, gunmetal and yellow, the one to begin
+with. Detective, midnight blue and yellow. Batcave, deep water and cyan. Joker, purple
+and acid green. Red Hood, charcoal and crimson. Noir, black and white. The half-lit disc
+at the right of the menu bar, or Alt+T, lists them; up and down show one at once, Enter
+keeps it. The colours cross over in 420 ms without anything being drawn again. The
+choice is kept in `/system/theme`.
+
+Accent is a signal, never a surface: buttons, edges, lights and points, but no panel
+or window is filled with it. Behind the emblem it is the light in the sky.
 
 ## Type
 
@@ -86,9 +99,9 @@ where the ground is covered, and none after 30 s without a key or the mouse: at 
 the desktop sleeps.
 
 **Menu bar.** Left: the small emblem, then the focused app's name in Strong. Right:
-the AI state, then the clock. The AI slot names the backend really answering:
+the AI state, the clock, then the disc that opens the themes. The AI slot names the backend really answering:
 "AI: Rules", "AI: <model>", "AI: Restarting". When there is a bridge, an 8 px
-`SIGNAL` square precedes it: text may leave the machine.
+`ACCENT` square precedes it: text may leave the machine.
 
 **Shelf.** 44 px icons, pitch 50, from its left edge: launcher, Files, Terminal,
 Editor, System monitor, open windows. Then the intent bar, then notifications.
@@ -135,7 +148,7 @@ the screen and is never in the back buffer.
 |---|---|---|
 | Rest | `IRON`, `ICE` text | `VOID`, thin edge |
 | Hover | `STEEL` | - |
-| Focused: Enter means this | `ICE`, `VOID` text in Strong | lighter edge |
+| Focused: Enter means this | `ACCENT`, `VOID` text in Strong | lighter edge |
 | Disabled | `SLATE`, `FOG` text, reason nearby | - |
 
 Buttons are labelled with the verb and its object: "Delete 3 files", never "OK".
@@ -294,6 +307,7 @@ Everything works without a mouse.
 | Super, or Ctrl+Space | focus the intent bar; again to go back |
 | Ctrl+Esc | launcher |
 | Alt+Tab, Alt+Shift+Tab | next, previous window |
+| Alt+T | themes |
 | Alt+F4 | close window |
 | Alt+Up, Alt+Down | maximise or restore, minimise |
 | Alt+Left, Alt+Right | fill that half |

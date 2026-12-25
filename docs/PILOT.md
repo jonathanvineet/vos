@@ -69,6 +69,7 @@ true. It can only suggest. You see every change first, as always.
 | Ctrl+Space | ask for something |
 | Ctrl+Esc | open an app |
 | Alt+Tab | next window |
+| Alt+T | choose a theme |
 | Alt+F4 | close a window |
 | Alt+Up, Alt+Down | fill the screen, or put away |
 | Alt+Left, Alt+Right | fill half the screen |

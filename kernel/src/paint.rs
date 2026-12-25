@@ -7,7 +7,7 @@ use crate::limine::Framebuffer;
 use crate::marks;
 use crate::raster::Mask;
 use crate::sprite::{self, Sprite};
-use crate::theme::{self, Rgb};
+use crate::theme::{self, Pixel, GLOW, PARTS};
 use alloc::vec::Vec;
 use vos_abi::ui;
 
@@ -72,7 +72,7 @@ pub fn cap(style: u8) -> i32 {
     ui::METRICS[style as usize].0
 }
 
-pub fn colour(c: u8) -> Rgb {
+pub fn colour(c: u8) -> Pixel {
     [
         theme::VOID,
         theme::COAL,
@@ -82,6 +82,7 @@ pub fn colour(c: u8) -> Rgb {
         theme::FOG,
         theme::ICE,
         theme::SIGNAL,
+        theme::ACCENT,
     ][c as usize]
 }
 
@@ -100,7 +101,7 @@ pub struct Painter {
 }
 
 /// The pixels under a window's corners, to round them after it is drawn.
-pub struct Corners([Rgb; 4 * (Corners::MAX * Corners::MAX)]);
+pub struct Corners([Pixel; 4 * (Corners::MAX * Corners::MAX)]);
 
 impl Corners {
     const MAX: usize = 12;
@@ -116,7 +117,7 @@ impl Painter {
         Painter { clip: self.clip.and(r), ..*self }
     }
 
-    fn pixels(&self) -> &'static mut [Rgb] {
+    fn pixels(&self) -> &'static mut [Pixel] {
         if self.apart { canvas::layer() } else { canvas::back() }
     }
 
@@ -125,7 +126,7 @@ impl Painter {
     }
 
     /// The part of row `y` from `x0` to `x1` that is within the clip. `y` must be.
-    fn span(&self, y: i32, x0: i32, x1: i32) -> &'static mut [Rgb] {
+    fn span(&self, y: i32, x0: i32, x1: i32) -> &'static mut [Pixel] {
         let (a, b) = (x0.max(self.clip.x), x1.min(self.clip.right()));
         let at = (y * self.w) as usize;
         if a >= b { &mut [] } else { &mut self.pixels()[at + a as usize..at + b as usize] }
@@ -135,7 +136,7 @@ impl Painter {
         r.y.max(self.clip.y)..r.bottom().min(self.clip.bottom())
     }
 
-    fn dot(&self, x: i32, y: i32, grey: u32, a: u32) {
+    fn dot(&self, x: i32, y: i32, grey: Pixel, a: u32) {
         if self.clip.has(x, y) {
             blend(&mut self.pixels()[(y * self.w + x) as usize], grey, a);
         }
@@ -161,7 +162,7 @@ impl Painter {
         if self.hidden(r) {
             return;
         }
-        let grey = colour(c) & 0xff;
+        let grey = colour(c);
         let n = radius.min(r.w / 2).min(r.h / 2).max(0);
         let corner = marks::corner(n as usize);
         for y in self.rows(r) {
@@ -182,6 +183,13 @@ impl Painter {
         }
     }
 
+    /// A sample of theme `i`, whichever is chosen.
+    pub fn sample(&self, r: Rect, i: usize, c: u8) {
+        for y in self.rows(r) {
+            self.span(y, r.x, r.right()).fill(theme::as_in(i, colour(c)));
+        }
+    }
+
     pub fn round(&self, r: Rect, radius: i32, c: u8) {
         self.glass(r, radius, c, 256);
     }
@@ -191,7 +199,7 @@ impl Painter {
         if self.hidden(r) || t <= 0 {
             return;
         }
-        let grey = colour(c) & 0xff;
+        let grey = colour(c);
         let n = radius.min(r.w / 2).min(r.h / 2).max(0);
         let inner = (n - t).max(0);
         let (outside, inside) = (marks::corner(n as usize), marks::corner(inner as usize));
@@ -225,7 +233,7 @@ impl Painter {
         for i in 1..=reach {
             let left = (reach + 1 - i) as u32;
             let n = (reach + 1) as u32;
-            self.ring(r.inset(-i), radius + i, 1, ui::SIGNAL, a * left * left / (n * n));
+            self.ring(r.inset(-i), radius + i, 1, ui::ACCENT, a * left * left / (n * n));
         }
     }
 
@@ -236,7 +244,7 @@ impl Painter {
         for v in r.y..r.bottom() {
             for u in r.x..r.right() {
                 let near = (full - (u - x) * (u - x) - (v - y) * (v - y)).max(0) as u32 * 256 / full as u32;
-                self.dot(u, v, 255, near * near / 256 * a >> 8);
+                self.dot(u, v, GLOW, near * near / 256 * a >> 8);
             }
         }
     }
@@ -247,7 +255,7 @@ impl Painter {
         for y in self.rows(r) {
             for x in r.x.max(self.clip.x)..r.right().min(self.clip.right()) {
                 let off = (x - r.x - half).abs().min(half) * 256 / half;
-                self.dot(x, y, 255, (65536 - off * off) as u32 / 256 * a >> 8);
+                self.dot(x, y, GLOW, (65536 - off * off) as u32 / 256 * a >> 8);
             }
         }
     }
@@ -272,7 +280,7 @@ impl Painter {
                 for x in from.max(self.clip.x)..to.min(self.clip.right()) {
                     let across = edge((x - s.x).min(s.right() - 1 - x));
                     let p = &mut self.pixels()[(y * self.w + x) as usize];
-                    *p = theme::grey((*p & 0xff) * (256 - (down * across >> 8)) >> 8);
+                    blend(p, 0, down * across >> 8);
                 }
             };
             if y >= solid.y && y < solid.bottom() {
@@ -320,7 +328,7 @@ impl Painter {
             let (u, v) = (at % Corners::MAX, at / Corners::MAX);
             if u < n && v < n && self.clip.has(x, y) {
                 let p = &mut self.pixels()[(y * self.w + x) as usize];
-                blend(p, under.0[i] & 0xff, 256 - level(shape[v * n + u]));
+                blend(p, under.0[i], 256 - level(shape[v * n + u]));
             }
         });
     }
@@ -342,7 +350,7 @@ impl Painter {
             let (x0, x1) = (to.x.max(self.clip.x), to.right().min(self.clip.right()));
             let out = self.span(y, to.x, to.right());
             let line = &mut line[..out.len()];
-            let row: &[Rgb] = if same {
+            let row: &[Pixel] = if same {
                 let at = ((y - to.y) * self.w + x0 - to.x) as usize;
                 &from[at..at + out.len()]
             } else {
@@ -356,9 +364,8 @@ impl Painter {
                 for p in line.iter_mut() {
                     let at = u.min(last);
                     let (i, fx) = ((at >> 16) as usize, (at >> 8 & 0xff) as u32);
-                    let top = (one[i] & 0xff) * (256 - fx) + (one[i + 1] & 0xff) * fx;
-                    let low = (two[i] & 0xff) * (256 - fx) + (two[i + 1] & 0xff) * fx;
-                    *p = theme::grey((top * (256 - fy) + low * fy) >> 16);
+                    let mix = |a: Pixel, b: Pixel, f: u32| (((a & PARTS) * (256 - f) + (b & PARTS) * f) >> 8) & PARTS;
+                    *p = mix(mix(one[i], one[i + 1], fx), mix(two[i], two[i + 1], fx), fy);
                     u += step_x;
                 }
                 line
@@ -368,7 +375,7 @@ impl Painter {
             for x in (x0..x1.min(to.x + k)).chain((to.right() - k).max(x0)..x1) {
                 let i = (x - to.x).min(to.right() - 1 - x);
                 let part = level(corner[(deep * n + i) as usize]) * a >> 8;
-                blend(&mut out[(x - x0) as usize], row[(x - x0) as usize] & 0xff, part);
+                blend(&mut out[(x - x0) as usize], row[(x - x0) as usize], part);
             }
             let (l, r) = ((to.x + k - x0).max(0), (to.right() - k - x0).min(out.len() as i32));
             if l < r {
@@ -388,7 +395,7 @@ impl Painter {
         if r.is_empty() {
             return;
         }
-        let grey = colour(c) & 0xff;
+        let grey = colour(c);
         for yy in r.y..r.bottom() {
             let from = (yy - y) as usize * w + (r.x - x) as usize;
             let n = r.w as usize;
@@ -420,7 +427,7 @@ impl Painter {
             for (i, p) in self.span(yy, r.x, r.right()).iter_mut().enumerate() {
                 let a = s.alpha[from + i];
                 if a != 0 {
-                    blend(p, s.grey[from + i] as u32, level(a));
+                    blend(p, theme::pixel(s.grey[from + i] as u32, s.heat(s.grey[from + i])), level(a));
                 }
             }
         }
@@ -503,7 +510,7 @@ impl Pointer {
         rect(self.x - self.hot.0, self.y - self.hot.1, w as i32, h as i32)
     }
 
-    fn over(&self, row: &mut [Rgb], from: i32, y: i32) {
+    fn over(&self, row: &mut [Pixel], from: i32, y: i32) {
         let a = self.area();
         for (m, c) in [(&self.outline, theme::SIGNAL), (&self.fill, theme::BLACK)] {
             let line = y - a.y;
@@ -514,7 +521,7 @@ impl Pointer {
             for (i, &v) in data.iter().enumerate() {
                 let at = a.x + i as i32 - from;
                 if v != 0 && at >= 0 && (at as usize) < row.len() {
-                    blend(&mut row[at as usize], c & 0xff, level(v));
+                    blend(&mut row[at as usize], c, level(v));
                 }
             }
         }

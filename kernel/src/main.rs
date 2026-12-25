@@ -146,6 +146,7 @@ extern "C" fn start() -> ! {
         oy: (fb.height as usize - c.h) / 2,
     };
     canvas::clear_display(fb);
+    theme::init();
     marks::bake();
     stop::prepare(fb, &c, &view);
     splash::begin(fb, &c, &view);
@@ -161,6 +162,7 @@ extern "C" fn start() -> ! {
 
     splash::progress(110);
     files::init();
+    theme::load();
     splash::progress(180);
     let user_ok = check_user_mode();
     log!("user: isolation test {}", if user_ok { "passed" } else { "FAILED" });

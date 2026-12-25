@@ -12,6 +12,17 @@ pub struct Sprite {
     pub h: usize,
     pub grey: &'static [u8],
     pub alpha: &'static [u8],
+    /// The grey from which on it turns into the theme's accent, and how fast.
+    accent: (u8, u32),
+}
+
+impl Sprite {
+    /// How much accent is in one of its greys. Icons have their lines at 235 and the
+    /// light those give off at 255; on the emblem it is where the light catches it.
+    #[inline(always)]
+    pub fn heat(&self, grey: u8) -> u32 {
+        (grey.saturating_sub(self.accent.0) as u32 * self.accent.1).min(255)
+    }
 }
 
 /// In the order of `vos_abi::ui::icon`.
@@ -68,7 +79,7 @@ pub fn get(icon: Icon, size: usize) -> Sprite {
     let slot = SIZES.iter().rposition(|&s| s <= size).unwrap_or(0);
     let n = SIZES[slot];
     let at = icon as usize * EACH + before(slot);
-    Sprite { w: n, h: n, grey: &ICONS_DATA[at..at + n * n], alpha: &ICONS_DATA[at + n * n..at + 2 * n * n] }
+    Sprite { w: n, h: n, grey: &ICONS_DATA[at..at + n * n], alpha: &ICONS_DATA[at + n * n..at + 2 * n * n], accent: (235, 13) }
 }
 
 fn sized(d: &'static [u8]) -> (usize, usize, &'static [u8]) {
@@ -78,7 +89,7 @@ fn sized(d: &'static [u8]) -> (usize, usize, &'static [u8]) {
 /// The large one, behind everything.
 pub fn emblem() -> Sprite {
     let (w, h, d) = sized(EMBLEM);
-    Sprite { w, h, grey: &d[..w * h], alpha: &d[w * h..] }
+    Sprite { w, h, grey: &d[..w * h], alpha: &d[w * h..], accent: (45, 3) }
 }
 
 /// The instrument round the emblem: the lower right quarter of the light it adds.
