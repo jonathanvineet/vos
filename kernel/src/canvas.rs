@@ -152,6 +152,20 @@ impl Canvas {
     }
 }
 
+/// Copy one row of pixels to the display.
+pub fn put(fb: &Framebuffer, x: usize, y: usize, row: &[Rgb]) {
+    let to = unsafe { fb.address.add(y * fb.pitch as usize + x * 4) };
+    if fb.red_mask_shift == 16 && fb.green_mask_shift == 8 && fb.blue_mask_shift == 0 {
+        unsafe { core::ptr::copy_nonoverlapping(row.as_ptr() as *const u8, to, row.len() * 4) };
+        return;
+    }
+    for (i, &c) in row.iter().enumerate() {
+        let (r, g, b) = theme::parts(c);
+        let px = (r << fb.red_mask_shift) | (g << fb.green_mask_shift) | (b << fb.blue_mask_shift);
+        unsafe { core::ptr::write_volatile(to.add(i * 4) as *mut u32, px) };
+    }
+}
+
 /// Where the composition sits inside a possibly larger display.
 pub struct View {
     pub ox: usize,

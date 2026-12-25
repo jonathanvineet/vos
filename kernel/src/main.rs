@@ -12,6 +12,7 @@ extern crate alloc;
 mod art;
 mod block;
 mod canvas;
+mod desktop;
 mod elf;
 mod emblem;
 mod files;
@@ -21,20 +22,24 @@ mod glyphs;
 mod input;
 mod io;
 mod limine;
+mod marks;
 mod mathx;
 mod mem;
 mod object;
+mod paint;
 mod pci;
 mod pic;
 mod process;
 mod raster;
 mod sched;
 mod serial;
+mod sprite;
 mod sync;
 mod syscall;
 mod theme;
 mod time;
 mod trap;
+mod window;
 
 use canvas::{Canvas, View};
 use font::Face;
@@ -65,6 +70,9 @@ const LOG: [(&str, f32); 5] = [
 
 /// When the boot sequence has finished arriving, in seconds.
 const SETTLED: f32 = 9.6;
+
+/// How long it stays before the desktop appears.
+const HOLD: f32 = 1.0;
 
 const KERNEL_STACK: u64 = 128 * 1024;
 
@@ -219,6 +227,9 @@ extern "C" fn start() -> ! {
         ],
     };
 
+    marks::bake();
+    let fonts = paint::Type::bake();
+
     let mut t0 = time::now();
     let mut settled = false;
     loop {
@@ -240,13 +251,17 @@ extern "C" fn start() -> ! {
             settled = true;
             log!("boot: sequence complete");
         }
+        if t >= SETTLED + HOLD {
+            break;
+        }
     }
+    desktop::run(fb, &c, &view, &fonts)
 }
 
 /// Everything there is to give: for programs the kernel starts itself.
 fn all_handles() -> alloc::vec::Vec<object::Handle> {
     use object::Object::*;
-    [Console, Spawner, Folder(vos_fs::ROOT)].map(object::Handle::new).into()
+    [Console, Spawner, Folder(vos_fs::ROOT), Desktop].map(object::Handle::new).into()
 }
 
 /// However greedy other programs are, using files must not take long. This thread
@@ -322,7 +337,7 @@ fn check_user_mode() -> bool {
             sched::sleep_ms(20); // let the last ones get off their stacks
             sched::tidy();
             let _ = files::with(|fs| fs.commit());
-            process::live() == 0 && object::channels() == 0
+            process::live() == 0 && object::channels() == 0 && window::count() == 0
         };
         // Twice: whatever the second run uses beyond the first has leaked.
         let start = mem::free_or_pooled();
@@ -336,7 +351,7 @@ fn check_user_mode() -> bool {
         log!("suite: free frames and heap bytes {:?} then {:?}", before, after);
         // The heap keeps what it grew by, but that must stay modest.
         let kept = (start - after.0) / 256;
-        log!("suite: all processes and channels gone: {}, heap kept {} MiB", clean, kept);
+        log!("suite: all processes, channels and windows gone: {}, heap kept {} MiB", clean, kept);
         let ok = first == Ok(0) && second == Ok(0) && before == after && clean && kept < 16;
         let prompt = files_stay_prompt();
         log!("suite: files under load: {:?}", prompt);

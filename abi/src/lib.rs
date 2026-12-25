@@ -7,6 +7,8 @@
 
 #![no_std]
 
+pub mod ui;
+
 /// System call numbers.
 pub mod call {
     /// (status)
@@ -57,8 +59,16 @@ pub mod call {
     pub const SYNC: u64 = 21;
     /// () -> seconds since 1970
     pub const TIME: u64 = 22;
+    /// (desktop, *WindowArgs) -> window
+    pub const WINDOW: u64 = 23;
+    /// (window, *Item, count, text, len) replaces everything in the window
+    pub const DRAW: u64 = 24;
+    /// (window, *Event, timeout) waits for the next event
+    pub const EVENT: u64 = 25;
+    /// (window, ptr, len)
+    pub const TITLE: u64 = 26;
     /// One more than the highest number.
-    pub const COUNT: u64 = 23;
+    pub const COUNT: u64 = 27;
 }
 
 /// Why a call failed. Returned negated.

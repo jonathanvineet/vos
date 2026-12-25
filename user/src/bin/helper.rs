@@ -136,6 +136,7 @@ fn fuzz(seed: u8) -> u32 {
         let (a, b, c, d) = (arg(), arg(), arg(), arg());
         // Short timeouts, or this would spend its life waiting.
         let (b, e) = if n == vos_abi::call::WAIT { (b % 500, 0) } else { (b, arg() % 500) };
+        let c = if n == vos_abi::call::EVENT { c % 500 } else { c };
         unsafe { sys::raw(n, a, b, c, d, e) };
     }
     0

@@ -13,6 +13,7 @@ vos::main!(main);
 
 const SPAWNER: Handle = Handle(1);
 const ROOT: Handle = Handle(2);
+const DESKTOP: Handle = Handle(3);
 const SECOND: u64 = 1_000_000;
 
 type Test = Result<(), &'static str>;
@@ -26,7 +27,7 @@ macro_rules! ensure {
 }
 
 fn main(_: usize, _: &[u8]) -> u32 {
-    let tests: [(&str, fn() -> Test); 17] = [
+    let tests: [(&str, fn() -> Test); 18] = [
         ("faults", faults),
         ("bad calls", bad_calls),
         ("rights", rights),
@@ -44,6 +45,7 @@ fn main(_: usize, _: &[u8]) -> u32 {
         ("exhaustion", exhaustion),
         ("chaos", chaos),
         ("files", files),
+        ("windows", windows),
     ];
     let mut failed = 0;
     for (name, test) in tests {
@@ -333,7 +335,7 @@ fn limits() -> Test {
     while let Ok(h) = sys::dup(CONSOLE, u32::MAX) {
         held.push(h);
     }
-    ensure!(held.len() == MAX_HANDLES - 3);
+    ensure!(held.len() == MAX_HANDLES - 4);
     ensure!(sys::channel() == Err(Error::Limit));
     ensure!(sys::spawn(SPAWNER, "helper", b"", &[]) == Err(Error::Limit));
     for h in held {
@@ -373,7 +375,7 @@ fn fuzzing() -> Test {
     for seed in 0..4u8 {
         // Without a console, so it cannot flood the log; with a spawner, since
         // that is the most dangerous thing to hand it.
-        let p = sys::spawn(SPAWNER, "helper", &[b'f', b'u', b'z', b'z', seed], &[SPAWNER, SPAWNER])
+        let p = sys::spawn(SPAWNER, "helper", &[b'f', b'u', b'z', b'z', seed], &[SPAWNER, SPAWNER, DESKTOP])
             .map_err(|_| "spawn")?;
         let status = sys::wait(p, 60 * SECOND);
         if status.is_err() {
@@ -551,6 +553,58 @@ fn files() -> Test {
     ensure!(sys::sync(look) == Ok(()));
     ensure!(sys::sync(CONSOLE) == Err(Error::BadHandle));
     for h in [dir, a, look, d] {
+        ensure!(sys::close(h) == Ok(()));
+    }
+    Ok(())
+}
+
+fn windows() -> Test {
+    use vos::ui::*;
+    ensure!(sys::window(CONSOLE, "x", 10, 10) == Err(Error::BadHandle));
+    ensure!(sys::window(DESKTOP, core::str::from_utf8(&[b'x'; 200]).unwrap(), 1, 1) == Err(Error::TooBig));
+    let w = sys::window(DESKTOP, "Suite", u32::MAX, 0).map_err(|_| "open")?;
+    ensure!(sys::title(w, "\n\u{fffd}") == Ok(()));
+
+    let good = Item { kind: kind::TEXT, colour: ICE, style: BODY, len: 4, ..Item::default() };
+    ensure!(sys::draw(w, &[good], b"text") == Ok(()));
+    ensure!(sys::draw(w, &[], b"") == Ok(()));
+    // Everything an item can get wrong.
+    for bad in [
+        Item { kind: kind::COUNT, ..good },
+        Item { colour: COLOURS, ..good },
+        Item { style: 5, ..good },
+        Item { flags: 3, ..good },
+        Item { len: 5, ..good },
+        Item { start: u32::MAX, len: 5, ..good },
+        Item { w: -1, ..good },
+        Item { h: i16::MIN, ..good },
+        Item { kind: kind::MODEL, style: icon::COUNT, w: 64, ..good },
+        Item { kind: kind::MODEL, style: 0, w: 63, ..good },
+    ] {
+        ensure!(sys::draw(w, &[good, bad], b"text") == Err(Error::BadArgument));
+    }
+    // Too much of it: items, text, and work for whoever draws it.
+    let many = alloc::vec![good; MAX_ITEMS + 1];
+    ensure!(sys::draw(w, &many, b"text") == Err(Error::TooBig));
+    ensure!(sys::draw(w, &[good], &alloc::vec![b'x'; MAX_TEXT + 1]) == Err(Error::TooBig));
+    let all = Item { kind: kind::FILL, w: i16::MAX, h: i16::MAX, x: i16::MIN, ..good };
+    ensure!(sys::draw(w, &[all; 5], b"") == Ok(()));
+    ensure!(sys::draw(w, &[all; 6], b"") == Err(Error::TooBig));
+
+    ensure!(sys::event(w, 1000) == Err(Error::TimedOut));
+    let look = sys::dup(w, right::READ).map_err(|_| "dup")?;
+    ensure!(sys::draw(look, &[good], b"text") == Err(Error::Denied));
+    ensure!(sys::title(look, "x") == Err(Error::Denied));
+
+    let mut more = Vec::new();
+    let stopped = loop {
+        match sys::window(DESKTOP, "More", 100, 100) {
+            Ok(h) => more.push(h),
+            Err(e) => break e,
+        }
+    };
+    ensure!(stopped == Error::Limit && more.len() == 7);
+    for h in more.into_iter().chain([look, w]) {
         ensure!(sys::close(h) == Ok(()));
     }
     Ok(())

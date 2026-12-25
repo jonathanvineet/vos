@@ -7,6 +7,7 @@ extern crate alloc;
 mod heap;
 mod rt;
 pub mod sys;
+pub mod ui;
 
 pub use sys::Handle;
 pub use vos_abi::{right, Error, FOREVER, STATUS_FAULT, STATUS_KILLED};

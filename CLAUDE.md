@@ -10,8 +10,8 @@ against it.
 Phase 1: a bootable hybrid BIOS/UEFI ISO that loads a bare-metal `no_std` Rust
 kernel and plays the Gotham boot splash on the framebuffer. The kernel manages
 its own memory, handles the timer, keyboard and mouse, runs preemptive threads,
-runs isolated programs in user mode, and keeps files on a virtio disk. No
-desktop or AI yet.
+runs isolated programs in user mode, keeps files on a virtio disk, and shows a
+desktop with windows. Core apps and the AI service come next.
 
 ## Layout
 
@@ -35,6 +35,9 @@ kernel/src/
   files.rs     the mounted filesystem and its saver thread
   block.rs     virtio disk driver
   pci.rs       finding devices
+  window.rs    windows as programs hold them: contents, events, limits
+  desktop.rs   window management, dock, launcher, dialogs, pointer
+  paint.rs     clipped drawing, text styles, damage, the pointer overlay
   models.rs    GENERATED 3D meshes — see tools/gen_models.py
   pic.rs       interrupt controllers
   input.rs     PS/2 keyboard and mouse, decoded into an event queue
@@ -74,6 +77,7 @@ Test a boot by what it says on the serial port:
 
 ```sh
 ./scripts/guard.sh ./scripts/test-all.sh         # everything; run before a commit
+./scripts/guard.sh ./scripts/desktop-test.sh     # after VOS_FEATURES=desktop-test build
 ./scripts/guard.sh ./scripts/boot-test.py --expect 'boot: sequence complete'
 ```
 
@@ -93,6 +97,11 @@ exhaustion. The pilot plan and design decisions are in `docs/DESIGN.md`.
   `cargo test --release -p vos-fs --target aarch64-apple-darwin`.
 - **Never follow a user pointer.** Go through `Process::read` and `write`, which
   check it. Everything in `syscall.rs` is untrusted input.
+- **Programs describe windows, the desktop draws them** (`abi/src/ui.rs`).
+  `window::check` bounds the work a window can cause; the desktop trusts what
+  passed it, so every new item kind needs a check and a cost there.
+- **The desktop thread must never wait for a program**, or a bad one freezes the
+  screen.
 - **Do not drop a `Handle` while holding a lock.** Closing one can wake threads
   and free memory.
 - **Kernel memory that programs can cause must be bounded.** The heap has a fixed

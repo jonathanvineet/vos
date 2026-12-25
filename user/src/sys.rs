@@ -1,6 +1,7 @@
 //! System calls, as safe functions where they can be.
 
 use core::arch::asm;
+use vos_abi::ui::{Event, Item, WindowArgs};
 use vos_abi::{call, mode, Entry, Error, SpawnArgs, Stat, MAX_IO, NO_HANDLE};
 
 pub type Result<T> = core::result::Result<T, Error>;
@@ -203,4 +204,26 @@ pub fn sync(any: Handle) -> Result<()> {
 /// Seconds since 1970.
 pub fn time() -> u64 {
     call5(call::TIME, 0, 0, 0, 0, 0).unwrap_or(0)
+}
+
+// --- windows. `ui` is the comfortable way to use these. ----------------------
+
+pub fn window(desktop: Handle, title: &str, w: u32, h: u32) -> Result<Handle> {
+    let args = WindowArgs { title: title.as_ptr() as u64, title_len: title.len() as u64, w, h };
+    call5(call::WINDOW, desktop.0 as u64, &args as *const _ as u64, 0, 0, 0).map(|h| Handle(h as u32))
+}
+
+pub fn draw(window: Handle, items: &[Item], text: &[u8]) -> Result<()> {
+    let (i, t) = (items.as_ptr() as u64, text.as_ptr() as u64);
+    call5(call::DRAW, window.0 as u64, i, items.len() as u64, t, text.len() as u64).map(drop)
+}
+
+pub fn title(window: Handle, title: &str) -> Result<()> {
+    call5(call::TITLE, window.0 as u64, title.as_ptr() as u64, title.len() as u64, 0, 0).map(drop)
+}
+
+pub fn event(window: Handle, timeout: u64) -> Result<Event> {
+    let mut e = Event::default();
+    call5(call::EVENT, window.0 as u64, &mut e as *mut Event as u64, timeout, 0, 0)?;
+    Ok(e)
 }

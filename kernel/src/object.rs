@@ -36,6 +36,9 @@ pub enum Object {
     File(vos_fs::Id),
     /// Everything below this folder, and nothing outside it.
     Folder(vos_fs::Id),
+    /// Permission to open windows.
+    Desktop,
+    Window(Arc<crate::window::Owner>),
 }
 
 #[derive(Clone)]
@@ -48,10 +51,12 @@ impl Handle {
     pub fn new(object: Object) -> Handle {
         let rights = right::SHARE
             | match object {
-                Object::Console => right::WRITE,
+                Object::Console | Object::Desktop => right::WRITE,
                 Object::Spawner => right::SPAWN,
                 Object::Process(_) => right::WAIT | right::KILL,
-                Object::Channel(_) | Object::File(_) | Object::Folder(_) => right::READ | right::WRITE,
+                Object::Channel(_) | Object::File(_) | Object::Folder(_) | Object::Window(_) => {
+                    right::READ | right::WRITE
+                }
             };
         Handle { object, rights }
     }

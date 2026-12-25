@@ -37,6 +37,8 @@ pub struct Process {
     children: Lock<Vec<Arc<Process>>>,
     /// Channels this process created that still exist.
     pub channels: Arc<AtomicUsize>,
+    /// Likewise for windows.
+    pub windows: Arc<AtomicUsize>,
     stopping: AtomicBool,
     end: Lock<End>,
 }
@@ -131,6 +133,7 @@ fn build(
         // Shared with the parent, or starting children would be a way around
         // the limit.
         channels: parent.map_or_else(Default::default, |p| p.channels.clone()),
+        windows: parent.map_or_else(Default::default, |p| p.windows.clone()),
         stopping: AtomicBool::new(false),
         end: Lock::new(End { status: None, waiters: Vec::new() }),
     };
@@ -224,6 +227,11 @@ pub fn fault(vector: u64, what: &str, rip: u64, address: Option<u64>) -> ! {
 }
 
 impl Process {
+    /// How it ended, or None if it has not.
+    pub fn status(&self) -> Option<u64> {
+        self.end.lock().status
+    }
+
     fn ended(&self) -> bool {
         self.end.lock().status.is_some()
     }

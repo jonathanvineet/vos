@@ -18,7 +18,8 @@ DISK="build/disk.img"
 
 ARGS=(-m 512 -cdrom build/vos.iso -vga std
       -drive "file=$DISK,if=none,id=d0,format=raw"
-      -device virtio-blk-pci,drive=d0)
+      -device virtio-blk-pci,drive=d0
+      -rtc base=localtime) # VOS has no time zones yet: it shows this clock as is
 
 if [ "${1:-bios}" = "uefi" ]; then
     FW_DIR="$(brew --prefix qemu 2>/dev/null)/share/qemu"

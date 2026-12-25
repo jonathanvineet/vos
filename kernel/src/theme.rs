@@ -6,6 +6,8 @@
 pub type Rgb = u32;
 
 pub const VOID: Rgb = 0x0000_0000; // true black ground
+pub const COAL: Rgb = 0x000e_0e0e; // window and panel body
+pub const IRON: Rgb = 0x002a_2a2a; // hover, selection out of focus
 pub const SLATE: Rgb = 0x0018_1818; // upper sky
 pub const STEEL: Rgb = 0x004a_4a4a; // rules, brackets, structure
 pub const FOG: Rgb = 0x008c_8c8c; // secondary text

@@ -96,6 +96,9 @@ struct Sched {
     current: usize,
     generation: u64,
     free_stacks: Vec<u64>,
+    /// Timer ticks that found the machine idle, out of all ticks so far.
+    idle: u64,
+    ticks: u64,
     running: bool,
 }
 
@@ -104,6 +107,8 @@ static SCHED: Lock<Sched> = Lock::new(Sched {
     current: 0,
     generation: 0,
     free_stacks: Vec::new(),
+    idle: 0,
+    ticks: 0,
     running: false,
 });
 
@@ -347,17 +352,27 @@ pub fn tick() {
         let best = s.best();
         let cur = s.current();
         cur.slice = cur.slice.saturating_sub(1);
-        match best {
+        let idle = cur.priority == IDLE;
+        let go = match best {
             Some((_, level)) => {
                 let mine = cur.priority as u64;
                 level > mine || (level == mine && cur.slice == 0)
             }
             None => false,
-        }
+        };
+        s.ticks += 1;
+        s.idle += idle as u64;
+        go
     };
     if switch_now {
         reschedule();
     }
+}
+
+/// (idle, all) timer ticks so far.
+pub fn load() -> (u64, u64) {
+    let s = SCHED.lock();
+    (s.idle, s.ticks)
 }
 
 /// Called after a device interrupt: run what it woke, if that is more urgent.

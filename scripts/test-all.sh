@@ -85,12 +85,19 @@ else
     echo "FAIL  input (build)"; failed=1
 fi
 
+if build desktop-test; then
+    ./scripts/desktop-test.sh || failed=1
+else
+    echo "FAIL  desktop (build)"; failed=1
+fi
+
 # Last, so build/vos.iso is left as the normal image.
 if build ""; then
     EARLY=(--expect 'exception test passed' --expect 'self-test passed'
            --expect 'keyboard ready, mouse ready' --expect 'tick test passed'
            --expect 'threads: self-test passed')
-    LATE=(--expect 'user: isolation test passed' --expect 'boot: sequence complete')
+    LATE=(--expect 'user: isolation test passed' --expect 'boot: sequence complete'
+          --expect 'desktop: ready')
     rm -f build/test-disk.img
     check bios --disk build/test-disk.img "${EARLY[@]}" \
         --expect 'blank disk, formatting' "${LATE[@]}" --shot build/boot.png

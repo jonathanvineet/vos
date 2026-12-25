@@ -3,12 +3,13 @@
 use crate::io::wrmsr;
 use crate::object::{self, Endpoint, Handle, Message, Object};
 use crate::process::{self, Process};
-use crate::{files, gdt, sched, time};
+use crate::{files, gdt, sched, time, window};
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::arch::naked_asm;
 use core::sync::atomic::AtomicU64;
+use vos_abi::ui::{Item, WindowArgs, MAX_ITEMS, MAX_TEXT, MAX_TITLE};
 use vos_abi::{
     call, mode, right, Entry, Error, SpawnArgs, Stat, MAX_ARG, MAX_HANDLES, MAX_IO, MAX_MESSAGE,
     MAX_PATH, NO_HANDLE, STATUS_KILLED,
@@ -163,6 +164,40 @@ fn run(p: &Process, n: u64, [a, b, c, d, e]: [u64; 5]) -> Result<u64, Error> {
             files::with(|fs| fs.commit()).map(|_| 0)
         }
         call::TIME => Ok(time::wall()),
+        call::WINDOW => {
+            if !matches!(p.handles.lock().get(handle(a)?, right::WRITE)?.object, Object::Desktop) {
+                return Err(Error::BadHandle);
+            }
+            let raw = copy_in(p, b, size_of::<WindowArgs>() as u64, size_of::<WindowArgs>())?;
+            // Plain integers, so any bytes are valid.
+            let args: WindowArgs = unsafe { core::ptr::read_unaligned(raw.as_ptr() as *const _) };
+            let title = copy_in(p, args.title, args.title_len, MAX_TITLE)?;
+            if !p.handles.lock().has_room(1) {
+                return Err(Error::Limit);
+            }
+            let w = window::open(&process::current(), title, (args.w, args.h))?;
+            p.handles.lock().insert(Handle::new(Object::Window(w))).map(u64::from)
+        }
+        call::DRAW => {
+            let w = find_window(p, a, right::WRITE)?;
+            let items = copy_in(p, b, c.saturating_mul(size_of::<Item>() as u64), MAX_ITEMS * size_of::<Item>())?;
+            let text = copy_in(p, d, e, MAX_TEXT)?;
+            // Plain integers again.
+            let items = items
+                .chunks_exact(size_of::<Item>())
+                .map(|i| unsafe { core::ptr::read_unaligned(i.as_ptr() as *const Item) })
+                .collect();
+            w.draw(items, text).map(|_| 0)
+        }
+        call::EVENT => {
+            let event = find_window(p, a, right::READ)?.next_event(deadline(c))?;
+            p.write(b, bytes_of(&event)).map(|_| 0)
+        }
+        call::TITLE => {
+            let title = copy_in(p, b, c, MAX_TITLE)?;
+            find_window(p, a, right::WRITE)?.set_title(title);
+            Ok(0)
+        }
         _ => Err(Error::BadCall),
     }
 }
@@ -195,6 +230,13 @@ fn find_process(p: &Process, h: u64, need: u32) -> Result<Arc<Process>, Error> {
 fn find_channel(p: &Process, h: u64, need: u32) -> Result<Arc<Endpoint>, Error> {
     match &p.handles.lock().get(handle(h)?, need)?.object {
         Object::Channel(e) => Ok(e.clone()),
+        _ => Err(Error::BadHandle),
+    }
+}
+
+fn find_window(p: &Process, h: u64, need: u32) -> Result<Arc<window::Owner>, Error> {
+    match &p.handles.lock().get(handle(h)?, need)?.object {
+        Object::Window(w) => Ok(w.clone()),
         _ => Err(Error::BadHandle),
     }
 }

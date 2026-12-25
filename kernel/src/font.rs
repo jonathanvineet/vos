@@ -222,6 +222,12 @@ impl Face {
         (ch as usize).checked_sub(FIRST as usize).filter(|&i| i < MISSING).unwrap_or(MISSING)
     }
 
+    /// The mask for one byte of text, and where its corner goes relative to the
+    /// character's origin.
+    pub fn glyph(&self, b: u8) -> (&Mask, i32) {
+        (&self.masks[Self::slot(b as char)], self.bearing)
+    }
+
     /// Width of `text` when set with `track` extra pixels between characters.
     pub fn width(&self, text: &str, track: i32) -> i32 {
         let n = text.chars().count() as i32;

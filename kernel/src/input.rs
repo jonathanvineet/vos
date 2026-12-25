@@ -4,6 +4,7 @@
 //! the screen drains the queue with `next`.
 
 use crate::io::{inb, outb};
+use crate::sched::{self, Tid};
 use crate::sync::Lock;
 use crate::{log, pic};
 use alloc::collections::VecDeque;
@@ -52,8 +53,6 @@ pub struct Mods {
     pub logo: bool,
 }
 
-// The desktop reads the rest of these fields once it exists.
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug)]
 pub enum Event {
     Key { key: Key, down: bool, mods: Mods },
@@ -181,8 +180,22 @@ fn yes(b: bool) -> &'static str {
     }
 }
 
+/// The thread to wake when there is something to read.
+static READER: Lock<Option<Tid>> = Lock::new(None);
+
+pub fn attach(reader: Tid) {
+    *READER.lock() = Some(reader);
+}
+
 /// Handle a keyboard or mouse interrupt.
 pub fn interrupt() {
+    collect();
+    if let Some(t) = *READER.lock() {
+        sched::unpark_soon(t);
+    }
+}
+
+fn collect() {
     let mut s = STATE.lock();
     unsafe {
         // Bounded, in case the port reads as all ones.
