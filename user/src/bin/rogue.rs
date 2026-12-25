@@ -6,6 +6,7 @@
 
 extern crate alloc;
 
+use alloc::{format, string::String, vec::Vec};
 use vos::{files, println, sys, Error, Handle, FOREVER, MAX_MESSAGE};
 use vos_abi::plan::{self, step, tell, Message};
 
@@ -85,6 +86,17 @@ fn main(_: usize, _: &[u8]) -> u32 {
                     send(&b[..5 + b[7] as usize % 35]);
                 }
             }
+            // Long enough that it does not fit on the screen.
+            "tallmake" => {
+                step(r, step::NEW_FOLDER, &[tall(0).rsplit_once('/').unwrap().0]);
+                (0..6).for_each(|i| step(r, step::NEW_FILE, &[&tall(i), ""]));
+            }
+            "tall" => {
+                send(Message::new(tell::SAY, r).field("Checked by the system: only copies are touched.").bytes().unwrap());
+                let p: Vec<String> = (0..6).map(tall).collect();
+                let p: Vec<&str> = p.iter().map(|s| s.as_str()).collect();
+                step(r, step::DELETE, &p);
+            }
             "crash" => unsafe { core::ptr::write_volatile(8 as *mut u8, 1) },
             "leave" => {
                 let _ = sys::close(KERNEL);
@@ -102,4 +114,10 @@ fn main(_: usize, _: &[u8]) -> u32 {
         }
         end(r);
     }
+}
+
+/// One of six files with the longest paths there may be.
+fn tall(i: usize) -> String {
+    let r = |c: &str, n| c.repeat(n);
+    format!("/home/{} {} {}/{} {}{i}", r("a", 34), r("b", 40), r("c", 15), r("d", 24), r("e", 26))
 }

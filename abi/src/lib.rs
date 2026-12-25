@@ -217,7 +217,8 @@ pub struct Stat {
     /// Seconds since 1970.
     pub changed: u64,
     pub folder: u32,
-    pub zero: u32,
+    /// Different after every change, until the system starts again.
+    pub version: u32,
 }
 
 #[repr(C)]

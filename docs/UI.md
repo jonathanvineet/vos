@@ -209,8 +209,9 @@ border and a 4 px `SIGNAL` left edge, about 150 px high:
 
 1. what will happen, in one line: "Delete 3 files";
 2. "Why:" and the reason;
-3. exactly what is touched, in full. One step deletes at most 6 things, so all of
-   them always fit; more become more steps, each asked about on its own;
+3. exactly what is touched, in full. One step deletes at most 6 things; more
+   become more steps, each asked about on its own. Where it does not all fit, the
+   button is "Read on" until the end has been on the screen;
 4. what cannot be undone, in `SIGNAL`, when true;
 5. two buttons, **the safe one first and focused**: "Keep files", "Delete 3 files".
 

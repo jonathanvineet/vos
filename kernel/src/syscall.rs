@@ -419,7 +419,7 @@ fn bytes_of<T: Copy>(v: &T) -> &[u8] {
 }
 
 fn stat(s: vos_fs::Stat) -> Stat {
-    Stat { size: s.size, changed: s.changed, folder: s.folder as u32, zero: 0 }
+    Stat { size: s.size, changed: s.changed, folder: s.folder as u32, version: s.version as u32 }
 }
 
 fn open(p: &Process, h: u64, at: u64, len: u64, how: u64) -> Result<u64, Error> {

@@ -331,7 +331,7 @@ impl State {
             0x58 => Key::F(12),
             _ => {
                 let plain = *PLAIN.get(code as usize)?;
-                let upper = self.mods.shift != (self.caps && plain.is_ascii_lowercase());
+                let upper = self.mods.shift != (self.caps && !self.mods.ctrl && plain.is_ascii_lowercase());
                 match if upper { SHIFTED[code as usize] } else { plain } {
                     0 => return None,
                     c => Key::Char(c as char),

@@ -43,8 +43,8 @@ struct Inner {
     changed: bool,
     /// The program has let go of it.
     closed: bool,
-    /// It was asked to close and has not read that yet.
-    asked: bool,
+    /// When it was asked to close, if it has not read that yet.
+    asked: Option<u64>,
     events: VecDeque<Event>,
     waiter: Option<Tid>,
 }
@@ -95,7 +95,7 @@ pub fn open(p: &Arc<Process>, title: Vec<u8>, (w, h): (u32, u32)) -> Result<Arc<
             scene: Arc::default(),
             changed: true,
             closed: false,
-            asked: false,
+            asked: None,
             events: VecDeque::new(),
             waiter: None,
         }),
@@ -134,13 +134,19 @@ pub fn count() -> usize {
     WINDOWS.load(Ordering::Relaxed)
 }
 
+/// Thickest frame there is.
+const MAX_FRAME: u8 = 8;
+/// How long a program may leave a request to close unread.
+const PATIENCE_US: u64 = 3_000_000;
+
 fn check(items: &[Item], text: &[u8]) -> Result<(), Error> {
     let mut area = 0u64;
     for i in items {
         let ok = i.kind < kind::COUNT && i.colour < COLOURS && i.w >= 0 && i.h >= 0;
         let cost = match i.kind {
             // No screen is larger than this, and the rest is clipped away.
-            kind::FILL | kind::FRAME => (i.w.min(1280) as u64) * (i.h.min(800) as u64),
+            kind::FILL => (i.w.min(1280) as u64) * (i.h.min(800) as u64),
+            kind::FRAME => 2 * (i.w.min(1280) as u64 + i.h.min(800) as u64) * i.style as u64,
             kind::MODEL => i.w as u64 * i.w as u64,
             _ => i.len as u64 * CHARACTER,
         };
@@ -150,6 +156,7 @@ fn check(items: &[Item], text: &[u8]) -> Result<(), Error> {
                     let end = i.start.checked_add(i.len);
                     i.style <= FIGURE && i.flags <= CENTRE && end.is_some_and(|e| e as usize <= text.len())
                 }
+                kind::FRAME => i.style <= MAX_FRAME,
                 kind::MODEL => i.style < icon::COUNT && icon::SIZES.contains(&i.w),
                 _ => true,
             };
@@ -199,7 +206,9 @@ impl Owner {
                     s.waiter = None;
                 }
                 if let Some(e) = s.events.pop_front() {
-                    s.asked &= e.kind != event::CLOSE;
+                    if e.kind == event::CLOSE {
+                        s.asked = None;
+                    }
                     return Ok(e);
                 }
                 if process::stopping() {
@@ -230,10 +239,22 @@ impl Window {
         core::mem::take(&mut s.changed).then(|| (s.title.clone(), s.scene.clone()))
     }
 
-    /// Ask the program to close it. If it has not even read the last request, it
-    /// is not listening, and is ended instead: then this returns false.
+    /// Ask the program to close it. If it has had a good while and has not even
+    /// read the last request, it is not listening, and is ended instead: then
+    /// this returns false.
     pub fn close(&self) -> bool {
-        if core::mem::replace(&mut self.inner.lock().asked, true) {
+        let now = time::micros();
+        let asked = {
+            let mut s = self.inner.lock();
+            let before = s.asked;
+            s.asked = before.or(Some(now));
+            before
+        };
+        if let Some(t) = asked {
+            // It may be busy saving.
+            if now - t < PATIENCE_US {
+                return true;
+            }
             if let Some(p) = self.owner.upgrade() {
                 p.kill();
             }

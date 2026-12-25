@@ -116,6 +116,10 @@ exhaustion. The pilot plan and design decisions are in `docs/DESIGN.md`.
   A new kind of step needs a number in `abi/src/plan.rs`, and in `ai.rs` a check,
   a description in our words, and a decision whether it only looks, changes, or
   cannot be undone. `rogue.rs` tries to get around all of this.
+- **Nothing is allowed unseen.** `desktop/plan.rs` offers "Run" and "Yes" only
+  once all of the question has been on the screen, and ignores held keys. Presses
+  are handled in the order things are painted, topmost first. Every defect found
+  there has a case in `scripts/defects-test.py`.
 - **Do not drop a `Handle` while holding a lock.** Closing one can wake threads
   and free memory.
 - **Kernel memory that programs can cause must be bounded.** The heap has a fixed

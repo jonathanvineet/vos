@@ -73,9 +73,14 @@ pub fn lock() -> MutexGuard<'static, Option<Fs<Volume>>> {
 
 /// Run `f` on the filesystem and translate its errors.
 pub fn with<T>(f: impl FnOnce(&mut Fs<Volume>) -> Result<T, vos_fs::Error>) -> Result<T, Error> {
-    use vos_fs::Error as E;
     let mut fs = lock();
-    f(fs.as_mut().ok_or(Error::Io)?).map_err(|e| match e {
+    f(fs.as_mut().ok_or(Error::Io)?).map_err(plain)
+}
+
+/// The filesystem's error as programs know it.
+pub fn plain(e: vos_fs::Error) -> Error {
+    use vos_fs::Error as E;
+    match e {
         E::NotFound => Error::NotFound,
         E::Exists => Error::Exists,
         E::NotFolder => Error::NotFolder,
@@ -86,7 +91,7 @@ pub fn with<T>(f: impl FnOnce(&mut Fs<Volume>) -> Result<T, vos_fs::Error>) -> R
         E::BadOffset => Error::BadArgument,
         E::Limit => Error::Limit,
         E::Io | E::ReadOnly => Error::Io,
-    })
+    }
 }
 
 /// The folder apps may change, or 0 if there is none.

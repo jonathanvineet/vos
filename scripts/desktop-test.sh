@@ -86,7 +86,8 @@ keys 'event 7 code 1' f
 want 'code 102'
 keys 'code 102' alt-f7 right down ret alt-f4
 want 'Test window at 72,80'
-keys 'Test window at 72,80' alt-f4
+# The second time counts only after a few seconds.
+for _ in $(seq 40); do keys 'Test window at 72,80' alt-f4; done
 want 'was not responding'
 want 'desktop: closed Test window'
 run flood

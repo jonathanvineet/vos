@@ -111,6 +111,8 @@ struct Win {
     /// Where it was before it was maximised or put on one half.
     restore: Option<Rect>,
     minimised: bool,
+    /// Counts up, for the order in the dock.
+    number: i32,
 }
 
 impl Win {
@@ -186,6 +188,20 @@ struct Note {
 
 struct Switcher {
     selected: usize,
+    /// It was opened from the dock, so it waits for a choice instead of for Alt
+    /// to be let go.
+    stays: bool,
+}
+
+/// An outline on its way between a window and the dock.
+struct Zoom {
+    from: Rect,
+    to: Rect,
+    since: u64,
+    time: u64,
+    /// Shown once the outline has arrived.
+    window: Option<Arc<Window>>,
+    now: Rect,
 }
 
 struct Desk {
@@ -204,6 +220,12 @@ struct Desk {
     hover: Option<Hover>,
     launcher: Option<Launcher>,
     switcher: Option<Switcher>,
+    zoom: Option<Zoom>,
+    /// Until then, nothing is said about apps that programs could not open.
+    quiet_until: u64,
+    /// The key that is down, and whether this is a repeat of it.
+    held: Option<Key>,
+    repeated: bool,
     crash: Option<Crash>,
     notes: Vec<Note>,
     history: VecDeque<(u64, String, String)>,
@@ -283,6 +305,7 @@ pub fn run(fb: &Framebuffer, c: &Canvas, view: &View, fonts: &Type) -> ! {
         }
         d.expire_notes(begin);
         d.turn_model(begin);
+        d.move_zoom();
         d.choose_pointer();
 
         let size = (w, h);
@@ -332,6 +355,10 @@ impl Desk {
             hover: None,
             launcher: None,
             switcher: None,
+            zoom: None,
+            quiet_until: 0,
+            held: None,
+            repeated: false,
             crash: None,
             notes: Vec::new(),
             history: VecDeque::new(),
@@ -374,7 +401,7 @@ impl Desk {
         let n = self.wins.len();
         let shown = if n > 4 { 3 } else { n };
         let mut order: Vec<usize> = (0..n).collect();
-        order.sort_by_key(|&i| Arc::as_ptr(&self.wins[i].window) as usize);
+        order.sort_by_key(|&i| self.wins[i].number);
         for (slot, &i) in order.iter().take(shown).enumerate() {
             list.push((Tile::Window(i), at(68 + 52 * slot as i32)));
         }
@@ -422,8 +449,12 @@ impl Desk {
         let h = 42 + rows * 40 + 12;
         rect(self.w - 376, self.h - DOCK - 8 - h, 360, h)
     }
+    /// Height of a row in the switcher, so that all of them fit.
+    fn switcher_row(&self) -> i32 {
+        ((self.work().h - 32) / self.wins.len().max(1) as i32).min(44)
+    }
     fn switcher_rect(&self) -> Rect {
-        let h = 16 + self.wins.len() as i32 * 44;
+        let h = 16 + self.wins.len() as i32 * self.switcher_row();
         rect((self.w - 480) / 2, (self.h - h) / 2, 480, h)
     }
 
@@ -538,9 +569,50 @@ impl Desk {
 
     fn minimise(&mut self, i: usize) {
         log!("desktop: minimised {}", self.wins[i].title);
+        let (from, to) = (self.wins[i].rect, self.tile_of(i));
+        self.zoom(from, to, 90_000, None);
         self.damage.add(self.wins[i].rect);
         self.damage.add(self.dock());
         self.refocus(|d| d.wins[i].minimised = true);
+    }
+
+    /// The dock tile that stands for a window.
+    fn tile_of(&self, i: usize) -> Rect {
+        let tiles = self.tiles();
+        let own = tiles.iter().find(|(t, _)| *t == Tile::Window(i));
+        own.or(tiles.iter().find(|(t, _)| *t == Tile::More)).or(tiles.first()).map_or(Rect::default(), |t| t.1)
+    }
+
+    /// Send an outline from one place to another. A new one replaces the last.
+    fn zoom(&mut self, from: Rect, to: Rect, time: u64, window: Option<Arc<Window>>) {
+        self.end_zoom();
+        self.zoom = Some(Zoom { from, to, since: time::micros(), time, window, now: from });
+    }
+
+    fn end_zoom(&mut self) {
+        let Some(z) = self.zoom.take() else { return };
+        self.damage_outline(z.now);
+        if let Some(i) = z.window.and_then(|w| self.find(&w)) {
+            self.damage.add(self.wins[i].rect);
+        }
+    }
+
+    fn move_zoom(&mut self) {
+        let Some(z) = &mut self.zoom else { return };
+        let before = z.now;
+        let gone = time::micros() - z.since;
+        if gone >= z.time {
+            return self.end_zoom();
+        }
+        // 1 - (1 - t)^2, of 256.
+        let left = 256 - (gone * 256 / z.time) as i32;
+        let t = 256 - left * left / 256;
+        let part = |a: i32, b: i32| a + (b - a) * t / 256;
+        let (a, b) = (z.from, z.to);
+        z.now = rect(part(a.x, b.x), part(a.y, b.y), part(a.w, b.w), part(a.h, b.h));
+        let now = z.now;
+        self.damage_outline(before);
+        self.damage_outline(now);
     }
 
     fn follow_windows(&mut self) {
@@ -563,15 +635,21 @@ impl Desk {
                 rect: r,
                 restore: None,
                 minimised: false,
+                number: self.opened,
             };
             let b = win.body();
             window.send(event(event::SIZE, 0, 0, b.w, b.h));
             self.refocus(|d| {
                 d.wins.push(win);
-                d.focus = Focus::Window;
+                // Not while the user is in the middle of typing here.
+                if d.launcher.is_none() && !(d.focus == Focus::Bar && !d.intent.is_empty()) {
+                    d.focus = Focus::Window;
+                }
                 d.damage.add(r);
                 d.damage.add(d.dock());
             });
+            let tile = self.tile_of(self.wins.len() - 1);
+            self.zoom(tile, r, 120_000, Some(window));
         }
         let mut i = 0;
         while i < self.wins.len() {
@@ -584,6 +662,10 @@ impl Desk {
                 self.switcher = None;
                 self.hover = None;
                 self.damage.add(self.screen());
+                if !self.wins[i].minimised {
+                    let (from, to) = (self.wins[i].rect, self.tile_of(i));
+                    self.zoom(from, to, 90_000, None);
+                }
                 self.refocus(|d| drop(d.wins.remove(i)));
                 continue;
             }
@@ -606,8 +688,13 @@ impl Desk {
 
     // --- programs -----------------------------------------------------------
 
-    fn start(&mut self, app: usize, arg: Vec<u8>, limit: usize) {
+    /// Open an app because the user chose it.
+    fn choose_app(&mut self, app: usize) {
         self.close_launcher();
+        self.start(app, Vec::new(), MAX_APPS);
+    }
+
+    fn start(&mut self, app: usize, arg: Vec<u8>, limit: usize) {
         let a = &APPS[app];
         let started = if self.running.len() < limit {
             process::spawn(a.program, &arg, handles(a), None)
@@ -620,6 +707,12 @@ impl Desk {
                 self.running.push((app, arg, p));
             }
             Err(e) => {
+                // A program that keeps asking must not bury everything else.
+                let now = time::micros();
+                if limit == MAX_REQUESTED && now < self.quiet_until {
+                    return;
+                }
+                self.quiet_until = now + 10_000_000;
                 let why = match e {
                     Error::Limit => "Too many programs are running.",
                     Error::NoMemory => "There is not enough memory.",
@@ -737,7 +830,7 @@ impl Desk {
     }
 
     fn turning(&self) -> bool {
-        self.launcher.as_ref().is_some_and(|l| l.of.is_some() && l.turn.len() < TURN_FRAMES)
+        self.zoom.is_some() || self.launcher.as_ref().is_some_and(|l| l.of.is_some() && l.turn.len() < TURN_FRAMES)
     }
 
     /// Bake one more frame of the selected model, or show the next one.
@@ -764,20 +857,32 @@ impl Desk {
 
     fn key(&mut self, key: Key, down: bool, mods: Mods) {
         if !down {
-            if key == Key::Alt {
-                if let Some(s) = self.switcher.take() {
-                    self.damage.add(self.screen());
-                    let i = self.wins.len() - 1 - s.selected.min(self.wins.len() - 1);
-                    self.raise(i);
-                }
+            self.held = self.held.filter(|&k| k != key);
+            if key == Key::Alt && self.switcher.as_ref().is_some_and(|s| !s.stays) {
+                self.choose_window();
             }
             return;
         }
+        self.repeated = self.held == Some(key);
+        self.held = Some(key);
         if self.crash.is_some() {
             return self.key_crash(key);
         }
         if self.drag.as_ref().is_some_and(|d| d.start.is_none()) {
             return self.key_drag(key);
+        }
+        if self.switcher.as_ref().is_some_and(|s| s.stays) {
+            match key {
+                Key::Enter | Key::Char(' ') => return self.choose_window(),
+                Key::Tab | Key::Down if !mods.alt => return self.switch(mods.shift),
+                Key::Up => return self.switch(true),
+                _ => {}
+            }
+            self.switcher = None;
+            self.damage.add(self.switcher_rect());
+            if key == Key::Escape {
+                return;
+            }
         }
         // What works everywhere.
         let top = self.top();
@@ -858,11 +963,20 @@ impl Desk {
         if n == 0 {
             return;
         }
-        let at = self.switcher.as_ref().map_or(0, |s| s.selected);
+        let (at, stays) = self.switcher.as_ref().map_or((0, false), |s| (s.selected, s.stays));
         let selected = (at + if back { n - 1 } else { 1 }) % n;
         self.close_launcher();
-        self.switcher = Some(Switcher { selected });
+        self.switcher = Some(Switcher { selected, stays });
         self.damage.add(self.switcher_rect());
+    }
+
+    /// Go to the window selected in the switcher.
+    fn choose_window(&mut self) {
+        let Some(s) = self.switcher.take() else { return };
+        self.damage.add(self.screen());
+        if let Some(i) = self.wins.len().checked_sub(1 + s.selected) {
+            self.raise(i);
+        }
     }
 
     fn key_crash(&mut self, key: Key) {
@@ -888,7 +1002,10 @@ impl Desk {
             Key::Right | Key::Tab => Focus::Dock((i + 1) % n),
             Key::Enter | Key::Char(' ') => {
                 let tile = self.tiles()[i.min(n - 1)].0;
-                self.focus = Focus::Window;
+                if let Tile::Window(w) = tile {
+                    return self.raise(w);
+                }
+                self.refocus(|d| d.focus = Focus::Window);
                 return self.press_tile(tile);
             }
             Key::Escape => return self.refocus(|d| d.focus = Focus::Window),
@@ -907,7 +1024,7 @@ impl Desk {
             Key::Escape => return self.close_launcher(),
             Key::Enter => {
                 if let Some(&app) = found.get(l.selected) {
-                    self.start(app, Vec::new(), MAX_APPS);
+                    self.choose_app(app);
                 }
                 return;
             }
@@ -1097,6 +1214,12 @@ impl Desk {
         if self.crash.is_some() {
             return (0..2).find(|&i| self.crash_button(i).has(x, y)).map(Hover::Button);
         }
+        let covered = self.switcher.is_some()
+            || self.show_history && self.history_rect().has(x, y)
+            || (0..self.notes.len()).any(|i| self.note_rect(i).has(x, y));
+        if covered {
+            return None;
+        }
         if self.launcher.is_some() && self.launcher_rect().has(x, y) {
             return (0..self.found().len()).find(|&i| self.launcher_tile(i).has(x, y)).map(Hover::App);
         }
@@ -1129,11 +1252,30 @@ impl Desk {
             }
             return;
         }
+        if self.switcher.is_some() {
+            let r = self.switcher_rect();
+            let row = (y - r.y - 8).div_euclid(self.switcher_row().max(1));
+            if r.has(x, y) && (0..self.wins.len() as i32).contains(&row) {
+                self.switcher = Some(Switcher { selected: row as usize, stays: true });
+                return self.choose_window();
+            }
+            self.switcher = None;
+            return self.damage.add(r);
+        }
+        // From here on in the order things are painted, the topmost first: a
+        // press must never reach what is hidden.
+        if let Some(i) = (0..self.notes.len()).find(|&i| self.note_rect(i).has(x, y)) {
+            self.notes.remove(i);
+            return self.damage_notes();
+        }
+        if self.show_history && self.history_rect().has(x, y) {
+            return;
+        }
         if self.launcher.is_some() {
             if self.launcher_rect().has(x, y) {
                 let found = self.found();
                 if let Some(i) = (0..found.len()).find(|&i| self.launcher_tile(i).has(x, y)) {
-                    self.start(found[i], Vec::new(), MAX_APPS);
+                    self.choose_app(found[i]);
                 }
                 return;
             }
@@ -1141,10 +1283,6 @@ impl Desk {
             if self.tiles()[0].1.has(x, y) {
                 return; // that press was to close it
             }
-        }
-        if let Some(i) = (0..self.notes.len()).find(|&i| self.note_rect(i).has(x, y)) {
-            self.notes.remove(i);
-            return self.damage_notes();
         }
         if self.panel_rect().has(x, y) {
             return self.press_plan(x, y);
@@ -1158,14 +1296,15 @@ impl Desk {
             }
             return;
         }
-        if self.show_history && !self.history_rect().has(x, y) {
+        if self.show_history {
             self.toggle_history();
         }
         let Some(i) = self.window_at(x, y) else { return };
+        let hit = self.wins[i].window.clone();
         if self.top() != Some(i) || self.focus != Focus::Window {
             self.raise(i);
         }
-        let i = self.wins.len() - 1;
+        let Some(i) = self.find(&hit) else { return };
         if let Some(c) = (0..3).find(|&c| self.wins[i].control(c).has(x, y)) {
             match c {
                 0 => self.minimise(i),
@@ -1195,8 +1334,9 @@ impl Desk {
             Tile::Window(i) if self.focused() == Some(i) => self.minimise(i),
             Tile::Window(i) => self.raise(i),
             Tile::More => {
-                // Bring up the one that has been out of sight the longest.
-                self.raise(0);
+                self.close_launcher();
+                self.switcher = Some(Switcher { selected: 0, stays: true });
+                self.damage.add(self.switcher_rect());
             }
             Tile::Notes => self.toggle_history(),
         }
@@ -1278,8 +1418,11 @@ impl Desk {
 
     fn paint(&self, p: &Painter) {
         // Start from the front window that hides everything behind it.
-        let shown = |w: &&Win| !w.minimised && !w.rect.and(&p.clip).is_empty();
-        let first = self.wins.iter().rposition(|w| !w.minimised && w.rect.covers(&p.clip));
+        // Not while its outline is still on the way.
+        let opening = self.zoom.as_ref().and_then(|z| z.window.as_ref());
+        let there = |w: &Win| !w.minimised && !opening.is_some_and(|o| Arc::ptr_eq(o, &w.window));
+        let shown = |w: &&Win| there(w) && !w.rect.and(&p.clip).is_empty();
+        let first = self.wins.iter().rposition(|w| there(w) && w.rect.covers(&p.clip));
         if first.is_none() {
             p.ground();
         }
@@ -1303,6 +1446,9 @@ impl Desk {
         }
         if let Some(s) = &self.switcher {
             self.paint_switcher(p, s);
+        }
+        if let Some(z) = &self.zoom {
+            p.frame(z.now, 2, FOG);
         }
         if let Some(d) = self.drag.as_ref().filter(|d| d.moved) {
             p.frame(d.now, 2, SIGNAL);
@@ -1418,7 +1564,7 @@ impl Desk {
                 Tile::Notes => (Some(Icon::Signal), "Notifications"),
             };
             if hover || ringed {
-                let w = width(LABEL, name.len()) + 16;
+                let w = (width(LABEL, name.len()) + 16).min(self.w - 8);
                 let x = (r.x + 22 - w / 2).clamp(4, self.w - w - 4);
                 let tip = rect(x, r.y - 32, w, 24);
                 p.fill(tip, VOID);
@@ -1531,13 +1677,16 @@ impl Desk {
         }
         self.panel(p, r);
         for (i, w) in self.wins.iter().rev().enumerate() {
-            let row = rect(r.x + 8, r.y + 8 + i as i32 * 44, r.w - 16, 44);
+            let h = self.switcher_row();
+            let row = rect(r.x + 8, r.y + 8 + i as i32 * h, r.w - 16, h);
             if i == s.selected {
                 p.fill(row, IRON);
                 p.frame(row, 1, SIGNAL);
             }
-            self.icon(p, w.icon, 36, row.x + 8, row.y + 4);
-            p.label(BODY, w.title.as_bytes(), rect(row.x + 56, row.y, row.w - 64, 44), LEFT, ICE);
+            if h >= 40 {
+                self.icon(p, w.icon, 36, row.x + 8, row.y + (h - 36) / 2);
+            }
+            p.label(BODY, w.title.as_bytes(), rect(row.x + 56, row.y, row.w - 64, h), LEFT, ICE);
         }
     }
 

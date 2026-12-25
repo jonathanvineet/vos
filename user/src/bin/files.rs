@@ -46,7 +46,7 @@ struct App {
     focused: bool,
 }
 
-fn main(_: usize, _: &[u8]) -> u32 {
+fn main(_: usize, arg: &[u8]) -> u32 {
     let Ok(window) = Window::open(DESKTOP, "Files", 680, 420) else { return 1 };
     let mut a = App {
         window,
@@ -60,6 +60,14 @@ fn main(_: usize, _: &[u8]) -> u32 {
         focused: true,
     };
     a.go("/home", None);
+    // A folder to show, or a file to show where it is.
+    match core::str::from_utf8(arg) {
+        Ok(p) if !p.is_empty() => match files::stat(p) {
+            Ok(s) if s.folder == 0 => a.go(parent(p), Some(name(p))),
+            _ => a.go(p, None),
+        },
+        _ => {}
+    }
     loop {
         if a.draw().is_err() {
             return 2;
@@ -67,7 +75,9 @@ fn main(_: usize, _: &[u8]) -> u32 {
         match a.window.event(LOOK_US) {
             Ok(Some(e)) if e.kind == event::CLOSE => return 0,
             Ok(Some(e)) => a.event(e),
-            Ok(None) => a.refresh(),
+            // Not under a dialog, which is about something in this folder.
+            Ok(None) if a.dialog.is_none() => a.refresh(),
+            Ok(None) => {}
             Err(_) => return 3,
         }
     }

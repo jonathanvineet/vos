@@ -21,6 +21,8 @@ const ROW: i32 = 18;
 const STATUS: i32 = 24;
 const MAX_FILE: usize = 512 * 1024;
 const UNDO: usize = 200;
+/// Characters all of them may hold.
+const UNDO_SIZE: usize = 1 << 20;
 
 enum Asking {
     /// Close, or stay.
@@ -55,8 +57,8 @@ struct App {
     left: usize,
     undo: Vec<Edit>,
     dirty: bool,
-    /// When the file was last changed, as far as we know.
-    seen: Option<u64>,
+    /// The version of the file that this document came from or was saved as.
+    seen: Option<u32>,
     note: Option<String>,
     dialog: Option<(Dialog, Asking)>,
     done: bool,
@@ -106,12 +108,14 @@ fn split(text: &str) -> Vec<Vec<char>> {
 impl App {
     fn load(&mut self, path: &str) {
         let path = resolve("/home", path);
+        // First, so that a change while it is being read is noticed later.
+        let version = files::stat(&path).ok().map(|s| s.version);
         let refused = match files::read(&path, MAX_FILE) {
             // Never guess: saving a file we could not read exactly would ruin it.
             Ok(data) => match String::from_utf8(data) {
                 Ok(text) => {
                     self.lines = split(&text);
-                    self.seen = files::stat(&path).ok().map(|s| s.changed);
+                    self.seen = version;
                     None
                 }
                 Err(_) => Some("is not a text file"),
@@ -155,7 +159,7 @@ impl App {
             self.dialog = Some((d, Asking::Where(close)));
             return;
         }
-        let now = files::stat(&self.path).ok().map(|s| s.changed);
+        let now = files::stat(&self.path).ok().map(|s| s.version);
         if !anyway && now.is_some() && now != self.seen {
             let lines = alloc::vec![
                 String::from("Another program changed it since you opened it."),
@@ -168,7 +172,7 @@ impl App {
         }
         match files::save(&self.path, self.text().as_bytes()) {
             Ok(()) => {
-                self.seen = files::stat(&self.path).ok().map(|s| s.changed);
+                self.seen = files::stat(&self.path).ok().map(|s| s.version);
                 self.set_dirty(false);
                 self.done = close;
             }
@@ -236,6 +240,11 @@ impl App {
                 self.undo.remove(0);
             }
             self.undo.push(Edit { at, old, new: count, caret: (self.row, self.col), typing });
+            let size = |u: &Edit| u.old.iter().map(|l| l.len()).sum::<usize>();
+            let mut total: usize = self.undo.iter().map(size).sum();
+            while total > UNDO_SIZE && self.undo.len() > 1 {
+                total -= size(&self.undo.remove(0));
+            }
         }
         self.set_dirty(true);
     }

@@ -51,7 +51,8 @@ rm -rf "$ISO_ROOT"
 mkdir -p "$ISO_ROOT/boot/limine" "$ISO_ROOT/EFI/BOOT"
 
 cp "$KERNEL"            "$ISO_ROOT/boot/vos"
-cp boot/limine.conf     "$ISO_ROOT/boot/limine/"
+# VOS_SCREEN=800x600 asks for another screen size, for tests.
+sed "s/1280x800/${VOS_SCREEN:-1280x800}/" boot/limine.conf >"$ISO_ROOT/boot/limine/limine.conf"
 # Every program becomes a module the bootloader loads next to the kernel.
 mkdir -p "$ISO_ROOT/boot/bin"
 for src in user/src/bin/*.rs; do

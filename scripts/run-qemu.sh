@@ -4,6 +4,7 @@
 #
 #   ./scripts/run-qemu.sh          BIOS
 #   ./scripts/run-qemu.sh uefi     UEFI (needs edk2 firmware from the qemu formula)
+#   ./scripts/run-qemu.sh bios -serial stdio     with more options for QEMU
 #
 set -euo pipefail
 
@@ -31,4 +32,4 @@ if [ "${1:-bios}" = "uefi" ]; then
     )
 fi
 
-exec qemu-system-x86_64 "${ARGS[@]}"
+exec qemu-system-x86_64 "${ARGS[@]}" "${@:2}" # anything more goes to QEMU

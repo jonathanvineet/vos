@@ -3,7 +3,6 @@
 
 use super::*;
 use crate::ai::{self, Command, Phase, Plan, Row, Service, State, View};
-use vos_abi::plan::MAX_LINE;
 
 const HEADER: i32 = 42;
 const FOOTER: i32 = 44;
@@ -21,6 +20,9 @@ pub struct Panel {
     /// When what is being asked appeared.
     since: u64,
     scroll: i32,
+    /// All of what is being asked has been on the screen. Until then there is
+    /// nothing to allow it with.
+    read: bool,
     /// Plan, phase and step last seen.
     seen: Option<(u32, Phase, usize)>,
 }
@@ -32,32 +34,48 @@ enum Action {
     Close,
     No,
     Yes,
+    /// Show the next part of something long.
+    More,
 }
 
 /// A part of the list, from top to bottom.
 enum Part<'a> {
     Text(String, u8),
+    /// The service's words, marked as such.
+    Said(String),
     Step(usize, &'a Row),
     Ask(&'a Row),
 }
 
-/// The parts of a plan with the height of each.
-fn parts(p: &Plan) -> Vec<(Part<'_>, i32)> {
+/// Cut text into pieces that fit, so that none of it goes missing. It is ASCII.
+fn fit(text: &str, columns: usize) -> Vec<String> {
+    let mut v: Vec<String> = text.as_bytes().chunks(columns.max(1)).map(|c| String::from_utf8_lossy(c).into_owned()).collect();
+    if v.is_empty() {
+        v.push(String::new());
+    }
+    v
+}
+
+/// The parts of a plan with the height of each, for this many characters.
+fn parts(p: &Plan, columns: usize) -> Vec<(Part<'_>, i32)> {
     let mut v = Vec::new();
-    for s in &p.said {
-        v.push((Part::Text(s.clone(), ICE), LINE));
+    if !p.said.is_empty() {
+        v.push((Part::Text(String::from("The AI service says:"), FOG), LINE));
+    }
+    for s in p.said.iter().flat_map(|s| fit(s, columns)) {
+        v.push((Part::Said(s), LINE));
     }
     if let Some(t) = &p.trouble {
         v.push((Part::Text(t.clone(), SIGNAL), LINE + 4));
     }
     for (i, r) in p.rows.iter().enumerate() {
         if r.state == State::Asking {
-            v.push((Part::Ask(r), card_height(r)));
+            v.push((Part::Ask(r), 34 + card(r, columns).len() as i32 * LINE + 26 + 48 + 8));
             continue;
         }
         v.push((Part::Step(i, r), ROW));
         // What a waiting step will touch matters before "Run plan".
-        for l in &r.lines {
+        for l in r.lines.iter().flat_map(|l| fit(l, columns)) {
             v.push((Part::Text(format!("    {l}"), if r.state == State::Failed { SIGNAL } else { FOG }), LINE));
         }
     }
@@ -67,17 +85,16 @@ fn parts(p: &Plan) -> Vec<(Part<'_>, i32)> {
     v
 }
 
-/// The reason in lines. The service's words, so always marked as such.
-fn reason(r: &Row) -> Vec<String> {
-    let text = format!("Why: {}", r.why);
-    let cut = MAX_LINE.min(text.len());
-    let at = if text.len() > MAX_LINE { text[..cut].rfind(' ').unwrap_or(cut) } else { cut };
-    let (a, b) = text.split_at(at);
-    [a, b.trim_start()].into_iter().filter(|s| !s.is_empty()).map(String::from).collect()
+/// The lines of a question: the service's reason, always marked as such, and
+/// then exactly what is touched.
+fn card(r: &Row, columns: usize) -> Vec<(String, u8)> {
+    let why = fit(&format!("Why: {}", r.why), columns).into_iter().map(|l| (l, FOG));
+    why.chain(r.lines.iter().flat_map(|l| fit(l, columns)).map(|l| (l, ICE))).collect()
 }
 
-fn card_height(r: &Row) -> i32 {
-    34 + (reason(r).len() + r.lines.len()) as i32 * LINE + 26 + 48 + 8
+/// "Run plan" has the focus at first, and in everything else the safe answer.
+fn runs_first(p: Option<&Plan>) -> bool {
+    p.is_some_and(|p| p.phase == Phase::Review)
 }
 
 impl Desk {
@@ -110,14 +127,16 @@ impl Desk {
             let new_plan = seen.map(|s| s.0) != self.panel.seen.map(|s| s.0);
             self.panel.seen = seen;
             self.panel.since = time::micros();
+            self.panel.read = false;
             if new_plan {
                 self.panel.scroll = 0;
             }
             if let Some((id, phase, _)) = seen {
                 // The safe answer comes first. Running a plan is itself safe:
                 // whatever cannot be undone still asks.
-                self.panel.pick = (phase == Phase::Review) as usize;
+                self.panel.pick = runs_first(self.plan()) as usize;
                 self.show_current();
+                self.follow_reading();
                 let away = !matches!(self.focus, Focus::Plan | Focus::Bar);
                 if away && matches!(phase, Phase::Review | Phase::Asking) {
                     let what = self.plan().and_then(|p| p.rows.get(p.at)).map_or(String::new(), |r| r.title.clone());
@@ -147,10 +166,34 @@ impl Desk {
     /// Empty when there is no plan.
     pub(super) fn panel_rect(&self) -> Rect {
         let Some(p) = self.plan() else { return Rect::default() };
-        let content: i32 = parts(p).iter().map(|(_, h)| h).sum();
+        let content: i32 = parts(p, self.columns()).iter().map(|(_, h)| h).sum();
         let h = (HEADER + 8 + content + FOOTER).min(MOST).min(self.bar().y - BAR);
-        let bar = self.bar();
-        rect(bar.x, bar.y - h, bar.w, h)
+        // As wide as the bar, or wider where the bar is narrow.
+        let w = (self.w - 32).min(720);
+        rect((self.w - w) / 2, self.bar().y - h, w, h)
+    }
+
+    /// Characters in a line of a question.
+    fn columns(&self) -> usize {
+        (((self.w - 32).min(720) - 62) / width(BODY, 1)).max(1) as usize
+    }
+
+    /// Notice when the end of what is being asked has been on the screen. It is
+    /// shown from its beginning, and never moves by more than can be seen.
+    fn follow_reading(&mut self) {
+        let Some(p) = self.plan() else { return };
+        let (mut end, asking) = (4, p.phase == Phase::Asking);
+        for (part, h) in parts(p, self.columns()) {
+            end += h;
+            if asking && matches!(part, Part::Ask(_)) {
+                break;
+            }
+        }
+        if !self.panel.read && end <= self.panel.scroll + self.list_rect().h {
+            self.panel.read = true;
+            self.panel.since = time::micros();
+            self.panel.pick = runs_first(self.plan()) as usize;
+        }
     }
 
     /// Where the list shows.
@@ -160,16 +203,18 @@ impl Desk {
     }
 
     fn scroll_to(&mut self, y: i32) {
-        let content: i32 = self.plan().map_or(0, |p| parts(p).iter().map(|(_, h)| h).sum::<i32>() + 8);
+        let content: i32 = self.plan().map_or(0, |p| parts(p, self.columns()).iter().map(|(_, h)| h).sum::<i32>() + 8);
         self.panel.scroll = y.clamp(0, (content - self.list_rect().h).max(0));
         self.damage.add(self.panel_rect());
+        self.follow_reading();
     }
 
-    /// Scroll so that the current step, and all of a question, can be seen.
+    /// Scroll so that the current step, or a question from its beginning, can be
+    /// seen.
     fn show_current(&mut self) {
         let Some(p) = self.plan() else { return };
         let (mut y, mut found) = (4, None);
-        for (part, h) in parts(p) {
+        for (part, h) in parts(p, self.columns()) {
             match part {
                 Part::Ask(_) => found = Some((y, h)),
                 Part::Step(i, _) if i == p.at => found = Some((y, h)),
@@ -180,7 +225,7 @@ impl Desk {
         if let Some((y, h)) = found {
             let room = self.list_rect().h;
             let s = self.panel.scroll;
-            self.scroll_to(if y < s { y } else if y + h > s + room { y + h - room + 4 } else { s });
+            self.scroll_to(if y < s || h > room { y - 4 } else if y + h > s + room { y + h - room + 4 } else { s });
         }
     }
 
@@ -197,9 +242,9 @@ impl Desk {
                 x += wide(t) + 12;
             }
         };
-        if p.phase == Phase::Asking {
+        if p.phase == Phase::Asking && self.panel.read {
             let mut y = self.list_rect().y + 4 - self.panel.scroll;
-            for (part, h) in parts(p) {
+            for (part, h) in parts(p, self.columns()) {
                 if let Part::Ask(q) = part {
                     row(&mut v, &[(Action::No, q.no), (Action::Yes, &q.yes)], r.right() - 28, y + h - 42);
                 }
@@ -208,6 +253,8 @@ impl Desk {
         }
         let footer: &[(Action, &str)] = match p.phase {
             Phase::Planning => &[(Action::Stop, "Cancel")],
+            Phase::Review if !self.panel.read => &[(Action::Stop, "Discard"), (Action::More, "Read on")],
+            Phase::Asking if !self.panel.read => &[(Action::More, "Read on"), (Action::Stop, "Stop plan")],
             Phase::Review => &[(Action::Stop, "Discard"), (Action::Run, "Run plan")],
             Phase::Running => &[(Action::Stop, "Stop")],
             Phase::Asking => &[(Action::Stop, "Stop plan")],
@@ -244,6 +291,7 @@ impl Desk {
             return;
         }
         ai::command(match action {
+            Action::More => return self.scroll_to(self.panel.scroll + self.list_rect().h - 2 * LINE),
             Action::Stop => Command::Stop(id),
             Action::Run => Command::Run(id),
             Action::Close => Command::Close(id),
@@ -256,7 +304,14 @@ impl Desk {
         let n = self.plan_buttons().len().max(1);
         let s = self.panel.scroll;
         match key {
-            Key::Enter | Key::Char(' ') => self.choose(),
+            // A key that is still down from before is not an answer.
+            Key::Enter if self.repeated => return,
+            Key::Enter => self.choose(),
+            // Whoever is typing meant it for something else, and is not reading.
+            Key::Char(_) => {
+                self.panel.pick = 0;
+                self.panel.since = time::micros();
+            }
             Key::Tab if mods.shift => self.panel.pick = (self.panel.pick + n - 1) % n,
             Key::Left => self.panel.pick = (self.panel.pick + n - 1) % n,
             Key::Tab | Key::Right => self.panel.pick = (self.panel.pick + 1) % n,
@@ -264,14 +319,13 @@ impl Desk {
             Key::Down => self.scroll_to(s + LINE),
             Key::PageUp => self.scroll_to(s - 10 * LINE),
             Key::PageDown => self.scroll_to(s + 10 * LINE),
-            Key::Escape => match self.plan().map(|p| p.phase) {
+            Key::Escape => match self.plan().map(|p| (p.phase, p.id, p.at)) {
                 // The safe answer, or put it away. A plan that is running goes
                 // on: Esc only leaves the panel.
-                Some(Phase::Running) | None => self.refocus(|d| d.focus = Focus::Window),
-                _ => {
-                    self.panel.pick = 0;
-                    self.choose();
-                }
+                Some((Phase::Running, ..)) | None => self.refocus(|d| d.focus = Focus::Window),
+                Some((Phase::Asking, id, at)) => ai::command(Command::Answer(id, at, false)),
+                Some((Phase::Finished, id, _)) => ai::command(Command::Close(id)),
+                Some((_, id, _)) => ai::command(Command::Stop(id)),
             },
             _ => return,
         }
@@ -279,7 +333,7 @@ impl Desk {
     }
 
     pub(super) fn wheel_plan(&mut self, steps: i32) {
-        self.scroll_to(self.panel.scroll + steps * 3 * LINE);
+        self.scroll_to(self.panel.scroll + steps.clamp(-4, 4) * 3 * LINE);
     }
 
     pub(super) fn key_bar(&mut self, key: Key, mods: Mods) {
@@ -391,9 +445,13 @@ impl Desk {
         {
             let p = &Painter { w: p.w, clip: p.clip.and(&list), fonts: p.fonts };
             let mut y = list.y + 4 - self.panel.scroll;
-            for (part, h) in parts(plan) {
+            for (part, h) in parts(plan, self.columns()) {
                 match part {
                     Part::Text(t, c) => p.label(BODY, t.as_bytes(), rect(r.x + 16, y, r.w - 32, h), LEFT, c),
+                    Part::Said(t) => {
+                        p.fill(rect(r.x + 18, y, 2, h), FOG);
+                        p.label(BODY, t.as_bytes(), rect(r.x + 30, y, r.w - 46, h), LEFT, ICE);
+                    }
                     Part::Step(i, s) => self.paint_step(p, i, s, rect(r.x, y, r.w, h)),
                     Part::Ask(s) => self.paint_question(p, s, rect(r.x + 16, y + 8, r.w - 32, h - 12)),
                 }
@@ -447,11 +505,8 @@ impl Desk {
             y += h;
         };
         line(&s.title, SIGNAL, 26);
-        for l in reason(s) {
-            line(&l, FOG, LINE);
-        }
-        for l in &s.lines {
-            line(l, ICE, LINE);
+        for (l, c) in card(s, self.columns()) {
+            line(&l, c, LINE);
         }
         line(s.warning, SIGNAL, 26);
     }

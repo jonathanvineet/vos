@@ -102,6 +102,8 @@ pub struct Stat {
     pub size: u64,
     /// Seconds since 1970.
     pub changed: u64,
+    /// Different after every change, until the disk is mounted again.
+    pub version: u64,
 }
 
 enum Kind {
@@ -113,6 +115,7 @@ struct Node {
     parent: Id,
     name: String,
     changed: u64,
+    version: u64,
     kind: Kind,
 }
 
@@ -167,6 +170,8 @@ pub struct Fs<D> {
     meta: Vec<u32>,
     /// Total length of all names, for sizing metadata.
     name_bytes: usize,
+    /// The last version given to a file or folder.
+    version: u64,
     /// Blocks in files, for the same.
     file_blocks: u32,
     seq: u64,
@@ -227,6 +232,7 @@ impl<D: Disk> Fs<D> {
                 name_bytes: l.nodes.values().map(|n| n.name.len()).sum(),
                 file_blocks: l.nodes.values().map(|n| n.blocks().len() as u32).sum(),
                 nodes: l.nodes,
+                version: 0,
                 next_id: l.next_id,
                 total: l.total,
                 fresh: Bits::new(l.total),
@@ -474,7 +480,7 @@ impl<D: Disk> Fs<D> {
             Kind::File { size, .. } => (false, *size),
             Kind::Folder(c) => (true, c.len() as u64),
         };
-        Ok(Stat { id, folder, size, changed: n.changed })
+        Ok(Stat { id, folder, size, changed: n.changed, version: n.version })
     }
 
     /// The first entry of a folder whose name sorts after `after`. Starting
@@ -500,8 +506,10 @@ impl<D: Disk> Fs<D> {
     }
 
     fn touch(&mut self, id: Id, now: u64) {
+        self.version += 1;
         if let Some(n) = self.nodes.get_mut(&id) {
             n.changed = now;
+            n.version = self.version;
         }
         self.dirty = true;
     }
@@ -524,7 +532,8 @@ impl<D: Disk> Fs<D> {
         } else {
             Kind::File { size: 0, blocks: Vec::new() }
         };
-        self.nodes.insert(id, Node { parent, name: String::from(name), changed: now, kind });
+        self.version += 1;
+        self.nodes.insert(id, Node { parent, name: String::from(name), changed: now, version: self.version, kind });
         self.folder_mut(parent)?.insert(String::from(name), id);
         self.name_bytes += name.len();
         self.touch(parent, now);
@@ -857,7 +866,7 @@ fn load<D: Disk>(
 /// The superblock and the metadata block of an empty filesystem.
 fn empty(total: u32) -> [Vec<u8>; 2] {
     let kind = Kind::Folder(BTreeMap::new());
-    let root = Node { parent: 0, name: String::new(), changed: 0, kind };
+    let root = Node { parent: 0, name: String::new(), changed: 0, version: 0, kind };
     let mut meta = write_meta(&BTreeMap::from([(ROOT, root)]), ROOT + 1);
     let s = Super {
         seq: 1,
@@ -1035,7 +1044,7 @@ fn parse_meta(b: &[u8], total: u32) -> Option<(BTreeMap<Id, Node>, Id)> {
             }
             Kind::File { size, blocks }
         };
-        let node = Node { parent, name: String::from(name), changed, kind };
+        let node = Node { parent, name: String::from(name), changed, version: 0, kind };
         if nodes.insert(id, node).is_some() {
             return None;
         }

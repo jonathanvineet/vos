@@ -28,6 +28,10 @@ use vos_fs::{Id, ROOT};
 const PLANNING_US: u64 = 60_000_000;
 const LOG: &str = "system/actions.log";
 const OLD_LOG: &str = "system/actions.old";
+/// What the service does by itself, kept apart so that however much there is, it
+/// cannot push out what was asked and done.
+const OWN_LOG: &str = "system/ai.log";
+const OWN_OLD_LOG: &str = "system/ai.old";
 const MAX_LOG: u64 = 256 * 1024;
 /// Lines one step may show as its result.
 const MAX_RESULT: usize = 40;
@@ -375,16 +379,21 @@ fn exists(fs: &files::Mounted, p: &str) -> bool {
     fs.find(ROOT, p).is_ok()
 }
 
-/// Identity, size and time of something, to notice if it is replaced or changed.
-type Stamp = (Id, u64, u64);
+/// Identity and version of something, to notice if it is replaced or changed.
+type Stamp = (Id, u64);
+
+fn stamp(fs: &files::Mounted, p: &str) -> Result<Stamp, vos_fs::Error> {
+    let s = fs.stat(fs.find(ROOT, p)?)?;
+    Ok((s.id, s.version))
+}
 
 fn stamps(paths: &[String]) -> Result<Vec<Stamp>, String> {
-    let mut all = Vec::new();
-    for p in paths {
-        let s = files::with(|fs| fs.stat(fs.find(ROOT, p)?)).map_err(|e| format!("{p} {}", why(e)))?;
-        all.push((s.id, s.size, s.changed));
-    }
-    Ok(all)
+    paths.iter().map(|p| files::with(|fs| stamp(fs, p)).map_err(|e| format!("{p} {}", why(e)))).collect()
+}
+
+/// The user wants the plan to stop, and the runner has not got to that yet.
+fn stopping() -> bool {
+    INPUT.lock().iter().any(|i| matches!(i, Input::Command(Command::Stop(_))))
 }
 
 fn size(bytes: u64) -> String {
@@ -392,7 +401,7 @@ fn size(bytes: u64) -> String {
 }
 
 /// Carry out a step. The result is lines to show.
-fn perform(act: &Act, stamp: &[Stamp]) -> Result<Vec<String>, String> {
+fn perform(act: &Act, asked: &[Stamp]) -> Result<Vec<String>, String> {
     let now = time::wall();
     let mut out = Vec::new();
     match act {
@@ -481,36 +490,56 @@ fn perform(act: &Act, stamp: &[Stamp]) -> Result<Vec<String>, String> {
         })
         .map_err(|e| format!("{} {}", if e == Error::Exists { b } else { a }, why(e)))?,
         Act::Copy(a, b) => {
-            let from = files::with(|fs| fs.find(ROOT, a)).map_err(|e| format!("{a} {}", why(e)))?;
+            let (from, size) = files::with(|fs| {
+                let id = fs.find(ROOT, a)?;
+                Ok((id, fs.stat(id)?.size))
+            })
+            .map_err(|e| format!("{a} {}", why(e)))?;
             let to = files::with(|fs| fs.create(ROOT, b, false, now)).map_err(|e| format!("{b} {}", why(e)))?;
             // In parts, so that others can use files in between.
             let mut buf = alloc::vec![0; 64 * 1024];
             let mut at = 0;
-            loop {
+            // No more than there was at first, or a growing file never ends.
+            let trouble = loop {
+                if at >= size {
+                    break None;
+                }
+                if stopping() {
+                    break Some("the copy was stopped".to_string());
+                }
                 let n = files::with(|fs| {
                     let n = fs.read(from, at, &mut buf)?;
                     fs.write(to, at, &buf[..n], now)?;
                     Ok(n)
                 });
                 match n {
-                    Ok(0) => break,
+                    Ok(0) => break None,
                     Ok(n) => at += n as u64,
-                    Err(e) => {
-                        let _ = files::with(|fs| fs.remove(ROOT, b, now));
-                        return Err(format!("{a} {}", why(e)));
-                    }
+                    Err(e) => break Some(format!("{a} {}", why(e))),
                 }
+            };
+            if let Some(t) = trouble {
+                // Only what was made here, if it is still there.
+                let _ = files::with(|fs| if fs.find(ROOT, b)? == to { fs.remove(ROOT, b, now) } else { Ok(()) });
+                return Err(t);
             }
         }
         Act::Delete(paths) => {
-            // What was approved, or nothing.
-            if stamps(paths)? != stamp {
-                return Err("something changed after you were asked, so nothing was deleted".to_string());
-            }
-            for (i, p) in paths.iter().enumerate() {
-                files::with(|fs| fs.remove(ROOT, p, now))
-                    .map_err(|e| format!("{p} {}, after {i} of {} were deleted", why(e), paths.len()))?;
-            }
+            // What was approved, or nothing. Nobody else gets at the files
+            // between looking and deleting.
+            let r = files::with(|fs| {
+                let same = paths.len() == asked.len() && paths.iter().zip(asked).all(|(p, s)| stamp(fs, p) == Ok(*s));
+                if !same {
+                    return Ok(Err("something changed after you were asked, so nothing was deleted".to_string()));
+                }
+                for (i, p) in paths.iter().enumerate() {
+                    if let Err(e) = fs.remove(ROOT, p, now) {
+                        return Ok(Err(format!("{p} {}, after {i} of {} were deleted", why(files::plain(e)), paths.len())));
+                    }
+                }
+                Ok(Ok(()))
+            });
+            r.map_err(why)??;
         }
         Act::Stop(id) => process::end(*id).map_err(|_| "it had already ended")?,
     }
@@ -536,16 +565,20 @@ fn list(folder: &str) -> Result<Vec<(String, bool)>, String> {
 
 /// Add a line to the log that the user can read, and make it last.
 fn record(line: &str) -> Result<(), Error> {
+    write_log(LOG, OLD_LOG, line)
+}
+
+fn write_log(path: &str, old: &str, line: &str) -> Result<(), Error> {
     log!("ai: {}", line);
     let now = time::wall();
     let (y, m, d, h, min, s) = vos_abi::calendar(now);
     let line = format!("{y}-{m:02}-{d:02} {h:02}:{min:02}:{s:02}  {line}\n");
     files::with(|fs| {
-        if fs.find(ROOT, LOG).and_then(|id| fs.stat(id)).is_ok_and(|s| s.size > MAX_LOG) {
-            fs.rename(ROOT, LOG, OLD_LOG, now)?;
+        if fs.find(ROOT, path).and_then(|id| fs.stat(id)).is_ok_and(|s| s.size > MAX_LOG) {
+            fs.rename(ROOT, path, old, now)?;
         }
-        let id = match fs.find(ROOT, LOG) {
-            Err(vos_fs::Error::NotFound) => fs.create(ROOT, LOG, false, now)?,
+        let id = match fs.find(ROOT, path) {
+            Err(vos_fs::Error::NotFound) => fs.create(ROOT, path, false, now)?,
             other => other?,
         };
         let end = fs.stat(id)?.size;
@@ -662,6 +695,9 @@ impl Runner {
     fn restart(&mut self) {
         if let Some((_, p)) = &self.service {
             p.kill();
+            // From now on, so that the next request waits for the new one.
+            self.view.service = Service::Restarting;
+            self.publish();
         }
     }
 
@@ -752,7 +788,7 @@ impl Runner {
         self.view.service = Service::Restarting;
         // Without anyone to look after them, everyone is equal again.
         process::reset_priorities();
-        let _ = record("the AI service stopped and is being restarted");
+        let _ = write_log(OWN_LOG, OWN_OLD_LOG, "the AI service stopped and is being restarted");
         if self.sent && self.phase() == Some(Phase::Planning) {
             // Not asked again: this request may be what stopped it.
             self.fail("The AI service stopped while planning. Nothing was changed.");
@@ -767,7 +803,7 @@ impl Runner {
             (tell::HELLO, [backend]) if self.view.service != Service::Ready => {
                 self.view.service = Service::Ready;
                 self.view.backend = clean(backend, 24);
-                let _ = record(&format!("the AI service is ready: {}", self.view.backend));
+                let _ = write_log(OWN_LOG, OWN_OLD_LOG, &format!("the AI service is ready: {}", self.view.backend));
                 self.publish();
                 self.send();
             }
@@ -893,7 +929,7 @@ impl Runner {
         };
         if let Some(name) = process::set_low(id, low) {
             self.changes += 1;
-            let _ = record(&format!("{name}, process {id}, now has {level} priority"));
+            let _ = write_log(OWN_LOG, OWN_OLD_LOG, &format!("{name}, process {id}, now has {level} priority"));
         }
     }
 }

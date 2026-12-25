@@ -11,7 +11,7 @@ mkdir -p build
 failed=0
 
 build() {
-    if ! VOS_FEATURES="$1" ./scripts/build-iso.sh >build/build.log 2>&1; then
+    if ! VOS_FEATURES="${1:-}" ./scripts/build-iso.sh >build/build.log 2>&1; then
         grep -A12 -E '^error' build/build.log || tail -20 build/build.log
         return 1
     fi
@@ -95,8 +95,15 @@ fi
 
 if build rogue-ai; then
     ./scripts/ai-test.sh rogue || failed=1
+    ./scripts/defects-test.py rogue || failed=1
 else
     echo "FAIL  ai rogue (build)"; failed=1
+fi
+
+if VOS_SCREEN=800x600 build; then
+    ./scripts/defects-test.py small || failed=1
+else
+    echo "FAIL  small screen (build)"; failed=1
 fi
 
 # Last, so build/vos.iso is left as the normal image.
@@ -111,6 +118,7 @@ if build ""; then
         --expect 'blank disk, formatting' "${LATE[@]}" --shot build/boot.png
     ./scripts/apps-test.sh || failed=1
     ./scripts/ai-test.sh || failed=1
+    ./scripts/defects-test.py || failed=1
     rm -f build/test-disk.img
     check uefi --uefi "${EARLY[@]}" --expect 'IN MEMORY ONLY' "${LATE[@]}" --shot build/boot-uefi.png
 else
